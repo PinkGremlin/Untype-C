@@ -158,3 +158,132 @@ if __name__ == "__main__":
 		res = self.translate("def f(flag):\n\tif flag:\n\t\tx = 5\n\treturn x\n")
 		self.assertEqual(res.returncode, 1)
 		self.assertIn("x: not a known integer local", res.stderr)
+
+	def test_typed_calls(self):
+		self.source.write_text("""\
+def keep(value):
+    return value
+
+
+def main():
+    label = hello()
+    print(f"result: {keep(label)}", keep(7), keep(True), keep("a\\x00b"))
+
+
+def hello(name="God"):
+    if name == "God":
+        print("Hello", name, "!!")
+    return name
+
+
+main()
+hello(name="god")
+""")
+		want = subprocess.check_output([sys.executable, self.source])
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		exe = Path(subprocess.check_output(cmd, text=True).strip())
+		self.assertEqual(subprocess.check_output([exe]), want)
+		c = exe.with_suffix(".c").read_text()
+		self.assertEqual(c.count("static bool untype_v_keep_"), 3)
+		self.assertNotIn("Python.h", c)
+
+	def test_script_rejects_unsupported_calls(self):
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		cases = [
+			("def f(x):\n\treturn f(x)\nf(1)\n", "recursive calls"),
+			("def f(x):\n\treturn x + 1\nprint(f('text'))\n", "expected an integer or boolean"),
+			("f(2)\ndef f(x):\n\treturn x\n", "not a known script function"),
+		]
+		for source, note in cases:
+			with self.subTest(note=note):
+				self.source.write_text(source)
+				res = subprocess.run(cmd, capture_output=True, text=True)
+				self.assertNotEqual(res.returncode, 0)
+				self.assertIn(note, res.stderr)
+				self.assertFalse(self.source.with_suffix("").exists())
+
+	def test_native_range(self):
+		self.source.write_text("""\
+def tally(start, stop, step):
+    count = 0
+    i = -1
+    for i in range(start, stop, step):
+        if i == 2:
+            continue
+        if i == -4:
+            break
+        count += 1
+        stop = 100
+        i = 99
+    else:
+        count += 50
+    return count + i
+
+
+def scaled(n):
+    total = 0
+    for i in range(n):
+        for j in range(i + 1):
+            total += (i + j) * 3
+    return total
+
+
+print(scaled(-1), scaled(5))
+print(tally(0, 5, 1), tally(2, -6, -2), tally(0, 0, 1))
+print(tally(9223372036854775806, 9223372036854775807, 2))
+print(tally(-9223372036854775807, -9223372036854775808, -2))
+for last in range(3):
+    pass
+print(last)
+""")
+		want = subprocess.check_output([sys.executable, self.source])
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		exe = Path(subprocess.check_output(cmd, text=True).strip())
+		self.assertEqual(subprocess.check_output([exe]), want)
+		c = exe.with_suffix(".c").read_text()
+		self.assertGreaterEqual(c.count("for ("), 4)
+		self.assertNotIn("Python.h", c)
+
+	def test_guarded_range(self):
+		self.source.write_text("""\
+import builtins
+import sys
+
+calls = []
+sys.addaudithook(lambda name, args: calls.append(name) if name == "ctypes.call_function" else None)
+
+
+def tally(n, step):
+    total = 0
+    for i in range(0, n, step):
+        total += i
+    return total
+
+
+print(tally(5, 1))
+try:
+    tally(5, 0)
+except ValueError as error:
+    print(error)
+
+range = lambda *args: (4, 4)
+print(tally(5, 1))
+del range
+
+original = builtins.range
+builtins.range = lambda *args: (9,)
+try:
+    print(tally(5, 1))
+finally:
+    builtins.range = original
+
+if calls:
+    print("native calls:", len(calls), file=sys.stderr)
+""")
+		want = subprocess.check_output([sys.executable, self.source], text=True)
+		cmd = [sys.executable, CLI, self.source, "--run"]
+		res = subprocess.run(cmd, capture_output=True, text=True)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertEqual(res.stdout, want)
+		if sys.implementation.name == "cpython":
+			self.assertIn("native calls: 2\n", res.stderr)

@@ -29,14 +29,37 @@ means the result was written. False means overflow or division by zero.
 Functions can take positional integers, assign locals, and return integers.
 Expressions support literals, `+`, `-`, `*`, `//`, `%`, and unary minus.
 Branches support `if`/`elif`/`else`, integer comparisons, and short-circuit
-`and`, `or`, and `not` in conditions. Loops aren't compiled.
+`and`, `or`, and `not` in conditions.
+
+### Range loops
+
+```python
+total = 0
+for i in range(1, 6):
+    total += i * 3
+print(total)
+```
+
+This is a standalone script. Build it with `--exe`, or omit that flag to
+inspect the generated C. Untype supports all three forms of `range`,
+including negative steps, nested loops, `break`, `continue`, and `for`/`else`.
+If a range may be empty, its target isn't considered assigned unless it
+was initialized before the loop. C output assumes the built-in `range`;
+`--run` falls back to Python when that name has been rebound. Other
+iterators, comprehensions, generator expressions, and `while` stay in Python.
 
 ### Standalone scripts
 
 Save this as `hello.py`:
 
 ```python
-print("Hello world")
+def hello(name):
+    print("Hello", name, "!!")
+
+def main():
+    hello("God")
+
+main()
 ```
 
 ```sh
@@ -44,14 +67,17 @@ python3 src/main.py --exe hello.py
 ./build/hello
 ```
 
-Standalone scripts allow top-level positional calls to earlier functions
-and the usual `if __name__ == "__main__":` guard. They can print string
-literals and integer expressions. Strings are written as UTF-8. Omitting
-`--exe` still emits C, including a C entry point for supported scripts.
+Standalone scripts support direct calls between functions, simple module-level
+assignments, and the usual `if __name__ == "__main__":` guard. Parameter types
+are inferred from calls. Functions can pass and return integers, booleans,
+strings, and `None`. They support ordinary keyword arguments and literal
+defaults. Strings support equality, truth tests, and UTF-8 output; simple
+f-strings work inside `print`.
 
-Standalone builds don't fall back to Python. Use `--run` for scripts that
-need imports, loops, dynamic values, or other unsupported operations.
-With `--run`, printing stays in Python.
+Omitting `--exe` emits C, including an entry point for supported scripts.
+Standalone builds don't fall back to Python. Use `--run` for imports,
+unsupported iterators, recursion, or code that changes types dynamically.
+With `--run`, printing and calls between functions still run in Python.
 
 Run the tests with `python3 -m unittest discover -s tests -v`.
 

@@ -1,81 +1,270 @@
 import ast
 
-from frontend import Lower, Unsupported, c_name
+from frontend import CMP, Lower, Unsupported, assigned_names, c_name
 
 
 MAIN_TEST = ast.dump(ast.parse('__name__ == "__main__"', mode="eval").body)
+INT, BOOL, TEXT = "int64_t", "bool", "untype_text"
+RESERVED = {"print", "range", "__name__", "__builtins__"}
+
+
+def text(value):
+	raw = value.encode("utf-8")
+	escaped = "".join(chr(b) if 32 <= b < 127 and b not in (34, 63, 92) else f"\\{b:03o}" for b in raw)
+	return f'((untype_text){{"{escaped}", {len(raw)}}})'
 
 
 class ScriptLower(Lower):
-	def __init__(self, funcs=None):
+	def __init__(self, program):
 		super().__init__()
-		self.funcs = funcs if funcs is not None else {}
+		self.program = program
+		self.types = {}
 		self.shadowed = set()
+		self.results = set()
 
-	def missing_return(self, fn):
-		self.emit("*out = 0;")
-		self.emit("return true;")
-
-	def function(self, fn):
-		params = fn.args.posonlyargs + fn.args.args
-		if fn.returns or any(p.annotation for p in params) or getattr(fn, "type_params", ()):
-			raise Unsupported(fn, "annotations in standalone functions")
-		self.shadowed = {p.arg for p in params}
-		self.shadowed.update(n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
-		return super().function(fn)
-
-	def call(self, node, discard=False):
-		if not isinstance(node.func, ast.Name) or node.keywords:
-			raise Unsupported(node, "expected a plain positional call")
-		name = node.func.id
-		if name not in self.funcs or name in self.shadowed:
-			raise Unsupported(node, f"{name}: not a known script function")
-		argc, returns_int = self.funcs[name]
-		if argc != len(node.args) or (not discard and not returns_int):
-			raise Unsupported(node, f"{name}: unsupported call")
-		args = [self.expr(arg) for arg in node.args]
-		out = self.temp()
-		args.append("&" + out)
-		self.emit(f"if (!untype_{c_name(name)}({', '.join(args)})) return false;")
-		return out
+	def value(self, node):
+		if isinstance(node, ast.Name):
+			if node.id not in self.locals:
+				raise Unsupported(node, f"{node.id}: not a known local")
+			return c_name(node.id), self.types[node.id]
+		if isinstance(node, ast.Constant):
+			if type(node.value) is str:
+				try:
+					return text(node.value), TEXT
+				except UnicodeEncodeError:
+					raise Unsupported(node, "string does not encode as UTF-8") from None
+			if type(node.value) is bool:
+				return ("true" if node.value else "false"), BOOL
+			if node.value is None:
+				return "false", None
+		if isinstance(node, ast.Call):
+			if isinstance(node.func, ast.Name) and node.func.id == "print":
+				self.print_call(node)
+				return "false", None
+			return self.call(node)
+		if isinstance(node, ast.Compare) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+			return self.condition(node), BOOL
+		return super().expr(node), INT
 
 	def expr(self, node):
-		if isinstance(node, ast.Call):
-			return self.call(node)
-		return super().expr(node)
+		value, kind = self.value(node)
+		if kind not in (INT, BOOL):
+			raise Unsupported(node, "expected an integer or boolean")
+		return f"({value})" if kind == BOOL else value
+
+	def compare(self, node):
+		if len(node.ops) != 1 or type(node.ops[0]) not in CMP:
+			raise Unsupported(node, "expected a single value comparison")
+		op = CMP[type(node.ops[0])]
+		left, a = self.value(node.left)
+		right, b = self.value(node.comparators[0])
+		if a in (INT, BOOL) and b in (INT, BOOL):
+			return f"({left}) {op} ({right})"
+		if op not in ("==", "!="):
+			raise Unsupported(node, "ordering needs numeric values")
+		if a == b == TEXT:
+			equal = f"untype_equal({left}, {right})"
+			return equal if op == "==" else "!" + equal
+		return "true" if (a == b) == (op == "==") else "false"
+
+	def condition(self, node):
+		if isinstance(node, ast.Compare):
+			return self.compare(node)
+		if isinstance(node, ast.BoolOp) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+			return super().condition(node)
+		value, kind = self.value(node)
+		if kind == TEXT:
+			return f"{value}.len != 0"
+		return f"({value}) != 0"
+
+	def loop_target(self, target, value):
+		self.store_value(target, value, INT)
+
+	def store_value(self, target, value, kind):
+		name = target.id
+		if name in self.types and self.types[name] != kind:
+			raise Unsupported(target, f"{name}: changes type")
+		self.types[name] = kind
+		self.store(name, value)
+
+	def finish(self, node, value, kind):
+		self.results.add(kind)
+		if len(self.results) > 1:
+			raise Unsupported(node, "return paths have different types")
+		if kind is not None:
+			self.emit(f"*out = {value};")
+		self.emit("return true;")
+
+	def statement(self, stmt):
+		if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+			self.store_value(stmt.targets[0], *self.value(stmt.value))
+		elif isinstance(stmt, ast.AugAssign):
+			if not isinstance(stmt.target, ast.Name) or self.types.get(stmt.target.id) != INT:
+				raise Unsupported(stmt, "augmented assignment needs an integer local")
+			return super().statement(stmt)
+		elif isinstance(stmt, ast.Return):
+			if stmt.value is None:
+				self.finish(stmt, "false", None)
+			else:
+				self.finish(stmt, *self.value(stmt.value))
+			return True
+		elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+			self.value(stmt.value)
+		else:
+			return super().statement(stmt)
+		return False
+
+	def body(self, head):
+		decls = [f"\t{self.types[name] or BOOL} {c_name(name)};" for name in self.slots]
+		return "\n".join([head, "{", *decls, *self.lines, "}"])
+
+	def function(self, fn, label, params, kinds):
+		self.types.update(zip(params, kinds))
+		self.params = set(params)
+		self.locals = set(params)
+		self.shadowed = self.params | assigned_names(fn)
+		body = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
+		if not self.block(body):
+			self.finish(fn, "false", None)
+		kind = next(iter(self.results))
+		sig = [f"{self.types[p] or BOOL} {c_name(p)}" for p in params]
+		if kind is not None:
+			sig.append(f"{kind} *out")
+		head = f"static bool {label}({', '.join(sig) or 'void'})"
+		return self.body(head), kind
+
+	def call(self, node):
+		if not isinstance(node.func, ast.Name):
+			raise Unsupported(node, "expected a named function")
+		name = node.func.id
+		if name in self.shadowed or name not in self.program.funcs:
+			raise Unsupported(node, f"{name}: not a known script function")
+		fn, params = self.program.funcs[name]
+		if len(node.args) > len(params):
+			raise Unsupported(node, f"{name}: too many arguments")
+		args = {p: self.value(arg) for p, arg in zip(params, node.args)}
+		keywords = params[len(fn.args.posonlyargs):]
+		for kw in node.keywords:
+			if kw.arg not in keywords or kw.arg in args:
+				raise Unsupported(kw, f"{name}: invalid keyword argument")
+			args[kw.arg] = self.value(kw.value)
+		defaults = fn.args.defaults
+		for p, default in zip(params[len(params) - len(defaults):], defaults):
+			if p not in args:
+				args[p] = self.value(default)
+		if len(args) != len(params):
+			raise Unsupported(node, f"{name}: missing argument")
+		values = [args[p][0] for p in params]
+		kinds = tuple(args[p][1] for p in params)
+		label, kind = self.program.specialize(name, kinds, node)
+		out = "false"
+		if kind is not None:
+			out = self.temp(kind)
+			values.append("&" + out)
+		self.emit(f"if (!{label}({', '.join(values)})) return false;")
+		return out, kind
 
 	def write_text(self, value):
-		raw = value.encode("utf-8")
-		text = "".join(chr(b) if 32 <= b < 127 and b not in (34, 63, 92) else f"\\{b:03o}" for b in raw)
-		self.emit(f'if (fwrite("{text}", 1, {len(raw)}, stdout) != {len(raw)}) return false;')
+		self.emit(f"if (!untype_write({value})) return false;")
+
+	def print_value(self, value, kind):
+		if kind == TEXT:
+			self.write_text(value)
+		elif kind == BOOL:
+			self.write_text(f"({value}) ? {text('True')} : {text('False')}")
+		elif kind is None:
+			self.write_text(text("None"))
+		else:
+			self.emit(f'if (printf("%" PRId64, (int64_t)({value})) < 0) return false;')
+
+	def print_parts(self, node):
+		if not isinstance(node, ast.JoinedStr):
+			return [self.value(node)]
+		parts = []
+		for part in node.values:
+			if isinstance(part, ast.FormattedValue):
+				if part.format_spec is not None or part.conversion not in (-1, ord("s")):
+					raise Unsupported(part, "f-string formatting options aren't supported")
+				part = part.value
+			parts.append(self.value(part))
+		return parts
 
 	def print_call(self, node):
 		if node.keywords or "print" in self.shadowed:
 			raise Unsupported(node, "expected the built-in print without keywords")
-		args = []
-		for arg in node.args:
-			if isinstance(arg, ast.Constant) and type(arg.value) in (str, bool, type(None)):
-				args.append((True, str(arg.value)))
-			else:
-				args.append((False, self.expr(arg)))
-		for i, (text, arg) in enumerate(args):
+		args = [self.print_parts(arg) for arg in node.args]
+		for i, parts in enumerate(args):
 			if i:
-				self.write_text(" ")
-			if text:
-				self.write_text(arg)
-			else:
-				self.emit(f'if (printf("%" PRId64, (int64_t)({arg})) < 0) return false;')
-		self.write_text("\n")
+				self.write_text(text(" "))
+			for part in parts:
+				self.print_value(*part)
+		self.write_text(text("\n"))
 
-	def statement(self, stmt):
-		if not isinstance(stmt, ast.Expr) or not isinstance(stmt.value, ast.Call):
-			return super().statement(stmt)
-		call = stmt.value
-		if isinstance(call.func, ast.Name) and call.func.id == "print":
-			self.print_call(call)
-		else:
-			self.call(call, discard=True)
-		return False
+
+class Program:
+	def __init__(self):
+		self.funcs = {}
+		self.variants = {}
+		self.active = set()
+		self.code = []
+		self.serial = 0
+
+	def define(self, fn, shadowed):
+		if fn.name in RESERVED or fn.name in self.funcs or fn.name in shadowed:
+			raise Unsupported(fn, f"{fn.name}: redefined script name")
+		args = fn.args
+		params = args.posonlyargs + args.args
+		if fn.decorator_list or args.vararg or args.kwarg or args.kwonlyargs:
+			raise Unsupported(fn, "expected plain parameters without decorators")
+		if fn.returns or any(p.annotation for p in params) or getattr(fn, "type_params", ()):
+			raise Unsupported(fn, "annotations in standalone functions")
+		for default in args.defaults:
+			if not isinstance(default, ast.Constant):
+				raise Unsupported(default, "expected a literal default")
+		self.funcs[fn.name] = fn, [p.arg for p in params]
+
+	def specialize(self, name, kinds, site):
+		key = name, kinds
+		if key in self.variants:
+			return self.variants[key]
+		if name in self.active:
+			raise Unsupported(site, f"{name}: recursive calls aren't compiled")
+		if len(self.active) >= 64 or self.serial >= 256:
+			raise Unsupported(site, "script specialization limit reached")
+
+		fn, params = self.funcs[name]
+		label = f"untype_{c_name(name)}_{self.serial}"
+		self.serial += 1
+		self.active.add(name)
+		try:
+			code, kind = ScriptLower(self).function(fn, label, params, kinds)
+		finally:
+			self.active.remove(name)
+		self.code.append(code)
+		self.variants[key] = label, kind
+		return label, kind
+
+
+HEADER = """\
+#include <stdbool.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+	const char *data;
+	size_t len;
+} untype_text;
+
+static inline bool untype_write(untype_text value)
+{
+	return fwrite(value.data, 1, value.len, stdout) == value.len;
+}
+
+static inline bool untype_equal(untype_text a, untype_text b)
+{
+	return a.len == b.len && memcmp(a.data, b.data, a.len) == 0;
+}"""
 
 
 def compile_script(tree):
@@ -83,26 +272,24 @@ def compile_script(tree):
 	if all(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in body):
 		return None
 
-	code = ["#include <stdbool.h>\n#include <inttypes.h>\n#include <stdio.h>"]
-	funcs = {}
-	entry = ScriptLower(funcs)
+	program = Program()
+	entry = ScriptLower(program)
+	for node in body:
+		if not isinstance(node, ast.FunctionDef):
+			names = assigned_names(node)
+			if names & RESERVED:
+				raise Unsupported(node, "assignment to a reserved script name")
+			entry.shadowed.update(names)
 	for node in body:
 		if isinstance(node, ast.FunctionDef):
-			if node.name in funcs or node.name in ("print", "__name__"):
-				raise Unsupported(node, f"{node.name}: redefined script name")
-			lower = ScriptLower()
-			code.append(lower.function(node))
-			funcs[node.name] = len(lower.params), lower.returns_int
-			continue
-		items = [node]
-		if isinstance(node, ast.If) and ast.dump(node.test) == MAIN_TEST:
-			items = node.body
-		for item in items:
-			if not isinstance(item, (ast.Expr, ast.Pass)):
-				raise Unsupported(item, "expected a top-level call")
-			entry.statement(item)
+			program.define(node, entry.shadowed)
+		elif isinstance(node, ast.If) and ast.dump(node.test) == MAIN_TEST:
+			entry.block(node.body)
+		else:
+			entry.statement(node)
 
-	code.append("\n".join(["static bool untype_script(void)", "{", *entry.lines, "\treturn true;", "}"]))
+	entry.emit("return true;")
+	code = [HEADER, *program.code, entry.body("static bool untype_script(void)")]
 	code.append("""
 int main(void)
 {

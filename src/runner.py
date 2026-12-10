@@ -14,9 +14,12 @@ from frontend import c_name
 I64 = ctypes.c_int64
 INT = int
 TYPE = type
+DICT = dict
+RANGE = range
+GETFRAME = getattr(sys, "_getframe", None)
 
 
-def guarded(fn, argc):
+def guarded(fn, argc, needs_range):
 	fn.argtypes = [I64] * argc + [ctypes.POINTER(I64)]
 	fn.restype = ctypes.c_bool
 
@@ -25,6 +28,18 @@ def guarded(fn, argc):
 			return None
 		for arg in args:
 			if TYPE(arg) is not INT or not -(1 << 63) <= arg < 1 << 63:
+				return None
+
+		if needs_range:
+			try:
+				frame = GETFRAME(1)
+			except Exception:
+				return None
+			globs, builtins = frame.f_globals, frame.f_builtins
+			del frame
+			if TYPE(globs) is not DICT or TYPE(builtins) is not DICT:
+				return None
+			if globs.get("range", builtins.get("range")) is not RANGE:
 				return None
 
 		out = I64()
@@ -60,7 +75,8 @@ def bind(tree, filename, native, lib):
 	calls = {}
 	for name, fn in native.items():
 		argc = insert_probe(fn, marker)
-		calls[name] = guarded(getattr(lib, "untype_" + c_name(name)), argc)
+		needs_range = any(isinstance(node, ast.For) for node in ast.walk(fn))
+		calls[name] = guarded(getattr(lib, "untype_" + c_name(name)), argc, needs_range)
 
 	program = compile(tree, filename, "exec", dont_inherit=True)
 	# Keep the native call out of the script's globals and preserve its signature.
