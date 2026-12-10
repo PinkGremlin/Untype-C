@@ -69,6 +69,91 @@ class CompilerTests(unittest.TestCase):
 		self.assertIn("untype_v_answer", c)
 		self.assertNotIn("untype_v_other", c)
 
+	def test_guarded_run(self):
+		self.source.write_text("""\
+import sys
+
+calls = []
+
+
+def audit(event, args):
+    if event == "ctypes.call_function":
+        calls.append(event)
+
+
+sys.addaudithook(audit)
+
+
+def add(hook, result):
+    return hook + result
+
+
+def keep(n):
+    return n
+
+
+class Custom(int):
+    def __add__(self, other):
+        return "overloaded"
+
+
+def changed():
+    value = 1
+    value = "text"
+    return value
+
+
+large = int("1000")
+print(add(result=3, hook=2), add("a", "b"), add(1.5, 2))
+print(add(2**63 - 1, 1), add(2**70, 1), add(True, 1))
+print(add(Custom(2), 5), keep(large) is large, changed(), sys.argv[1:])
+if calls:
+    print("native calls:", len(calls), file=sys.stderr)
+""")
+		args = ["hello", "--flag"]
+		want = subprocess.check_output([sys.executable, self.source, *args], text=True)
+		res = subprocess.run(
+			[sys.executable, CLI, "--run", self.source, "--", *args],
+			capture_output=True, text=True,
+		)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertEqual(res.stdout, want)
+		self.assertIn("changed: Constant", res.stderr)
+		if sys.implementation.name == "cpython":
+			self.assertIn("native calls: 3\n", res.stderr)
+
+	def test_basic_script(self):
+		self.source.write_text("""\
+def calc(n):
+    if n < 0 or n * 2 > 8:
+        value = n % 3
+    elif not n:
+        return 0
+    else:
+        value = n // -3
+    value += 2
+    return value
+
+
+def greet():
+    print('hello "world" \\u263a', True)
+
+
+if __name__ == "__main__":
+    greet()
+    print(calc(-9223372036854775808), calc(-2), calc(0), calc(4), calc(7))
+""")
+		want = subprocess.check_output([sys.executable, self.source])
+		cmd = [sys.executable, CLI, self.source, "-o", self.root]
+		c = Path(subprocess.check_output(cmd, text=True).strip())
+		text = c.read_text()
+		self.assertIn("int main(void)", text)
+		self.assertNotIn("Python.h", text)
+		exe = Path(subprocess.check_output([*cmd, "--exe"], text=True).strip())
+		self.assertEqual(exe.read_bytes()[:4], b"\x7fELF")
+		self.source.unlink()
+		self.assertEqual(subprocess.check_output([exe]), want)
+
 	def test_branch_needs_assignment(self):
 		res = self.translate("def f(flag):\n\tif flag:\n\t\tx = 5\n\treturn x\n")
 		self.assertEqual(res.returncode, 1)
