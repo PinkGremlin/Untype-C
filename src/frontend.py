@@ -19,13 +19,21 @@ class BinaryFunction:
         return f"{self.name}({a}, {b}):\n    %0 = {self.op} {a}, {b}\n    return %0"
 
 
-def parse(path: Path) -> BinaryFunction:
+def parse_module(path: Path) -> ast.Module:
     with tokenize.open(path) as src:
         tree = ast.parse(src.read(), str(path))
     compile(tree, str(path), "exec", dont_inherit=True)
+    return tree
+
+
+def parse(path: Path) -> BinaryFunction:
+    tree = parse_module(path)
     if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
         raise ValueError("expected one function")
-    f = tree.body[0]
+    return lower(tree.body[0], path.stem)
+
+
+def lower(f: ast.FunctionDef, module: str) -> BinaryFunction:
     args = f.args
     extra = args.posonlyargs or args.kwonlyargs or args.defaults
     extra = extra or args.vararg or args.kwarg or getattr(f, "type_params", ())
@@ -45,7 +53,6 @@ def parse(path: Path) -> BinaryFunction:
         case _:
             raise ValueError("expected a binary expression")
 
-    module = path.stem
     if not module.isidentifier() or not all(s.isascii() for s in (module, f.name, *params)):
         raise ValueError("expected ASCII Python identifiers")
     return BinaryFunction(module, f.name, params, op)

@@ -1,0 +1,21 @@
+#include <Python.h>
+#include <stdlib.h>
+
+static char command[] =
+    @COMMAND@;
+
+int main(int argc, char **argv)
+{
+    @REGISTER@
+    char **args = malloc((argc + 3) * sizeof *args);
+    if (args == NULL) return 1;
+
+    args[0] = argv[0];
+    args[1] = "-c";
+    args[2] = command;
+    for (int i = 1; i < argc; i++) args[i + 2] = argv[i];
+    args[argc + 2] = NULL;
+    int status = Py_BytesMain(argc + 2, args);
+    free(args);
+    return status;
+}
