@@ -15,18 +15,24 @@ Save this in `examples/demo.py`:
     def add(a, b):
         return a + b
 
-Build and import it from the output directory:
+    if __name__ == "__main__":
+        print(add(2, 3))
+
+Build and run it:
 
     python3 src/main.py examples/demo.py
-    (cd build && python3 -c 'import demo; print(demo.add(2, 3))')
+    ./build/demo
 
-To see the lowered instructions without building the extension:
+The default output is a Linux ELF executable linked to CPython. The input
+script is embedded, but external imports are not.
 
-    python3 src/main.py examples/demo.py --dump-ir
+Use `--emit-c` to keep the generated C, or `-o DIR` to set the output directory.
+For a file containing just one supported function, `--extension` produces an
+importable `.so` and `--dump-ir` prints the lowered instructions.
 
-The prototype accepts one unannotated two-argument function returning
-`a + b`, `a - b`, or `a * b` in parameter order.
-Exact integers and floats get native paths. Overflow and other operands use
-the matching CPython operation. No speedup is claimed yet.
+The executable specializes the first eligible top-level function returning
+`a + b`, `a - b`, or `a * b`.
+Exact integers and floats use native paths. Overflow, other operands, and
+the rest of the script run through CPython.
 
-Run the integration test with `python3 -m unittest discover -s tests -v`.
+Run the tests with `python3 -m unittest discover -s tests -v`.
