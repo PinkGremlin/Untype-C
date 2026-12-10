@@ -1,33 +1,32 @@
 import argparse
-import subprocess
+import sys
 from pathlib import Path
 
-from backend import build
-from frontend import parse
-from executable import build_executable
+from frontend import translate
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("source", type=Path)
-    parser.add_argument("-o", type=Path, default=Path("build"))
-    parser.add_argument("--extension", action="store_true", help="build a Python extension")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--emit-c", action="store_true", help="keep generated C")
-    mode.add_argument("--dump-ir", action="store_true", help="print IR without compiling")
-    args = parser.parse_args()
+	parser = argparse.ArgumentParser(description="Translate a subset of Python to C")
+	parser.add_argument("source", type=Path)
+	parser.add_argument("-o", type=Path, default=Path("build"), help="C output directory")
+	args = parser.parse_args()
 
-    try:
-        if args.dump_ir:
-            print(parse(args.source).dump())
-            return
-        if args.extension:
-            print(build(parse(args.source), args.o, emit_c=args.emit_c))
-            return
-        print(build_executable(args.source, args.o, emit_c=args.emit_c))
-    except (OSError, SyntaxError, ValueError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"untype: {exc}\n")
+	try:
+		_, code, native, skipped = translate(args.source)
+		for note in skipped:
+			print(note, file=sys.stderr)
+		if not native:
+			raise ValueError("no functions could be translated")
+		target = args.o / (args.source.stem + ".c")
+		if target.resolve() == args.source.resolve():
+			raise ValueError("output would overwrite the source")
+		args.o.mkdir(parents=True, exist_ok=True)
+		target.write_text(code, encoding="ascii")
+	except (OSError, SyntaxError, ValueError) as exc:
+		parser.exit(1, f"untype: {exc}\n")
+
+	print(target)
 
 
 if __name__ == "__main__":
-    main()
+	main()

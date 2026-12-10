@@ -1,38 +1,32 @@
 # Untype
 
-A Python-to-C compiler that works on ordinary, unannotated Python code.
+Untype translates a small subset of ordinary, unannotated Python into C.
 
-## Why you should use Untype
-Most Python-to-C tools only get you real speed if you annotate your code with types.
-Untype skips that step! It analyzes unmodified Python, infers as much static type information as it safely can, and compiles the inferable parts straight to C. For the code it can't prove the types for falls back to normal Python execution, so nothing breaks; it just speeds up whatever it can.
+### Try it
 
-## Current prototype
+Save this as `calc.py`:
 
-On Linux, use CPython 3.10+ with its development headers and GCC or Clang.
+```python
+def adjust(a, b):
+    offset = a + 7
+    return -(offset * b)
+```
 
-Save this in `examples/demo.py`:
+```sh
+python3 src/main.py calc.py
+cc -std=c11 -c build/calc.c -o build/calc.o
+```
 
-    def add(a, b):
-        return a + b
+The output is C source, not a standalone executable. It needs GCC or Clang
+for checked arithmetic, but no Python headers or libraries. C callers pass
+two `int64_t` values and an `int64_t *` to `untype_v_adjust`. A true return
+means the result was written. False means overflow or division by zero.
 
-    if __name__ == "__main__":
-        print(add(2, 3))
+### Current subset
 
-Build and run it:
-
-    python3 src/main.py examples/demo.py
-    ./build/demo
-
-The default output is a Linux ELF executable linked to CPython. The input
-script is embedded, but external imports are not.
-
-Use `--emit-c` to keep the generated C, or `-o DIR` to set the output directory.
-For a file containing just one supported function, `--extension` produces an
-importable `.so` and `--dump-ir` prints the lowered instructions.
-
-The executable specializes the first eligible top-level function returning
-`a + b`, `a - b`, or `a * b`.
-Exact integers and floats use native paths. Overflow, other operands, and
-the rest of the script run through CPython.
+Functions can take positional integers, assign locals, and return integers.
+Expressions support literals, `+`, `-`, `*`, `//`, `%`, and unary minus.
+Branches support `if`/`elif`/`else`, integer comparisons, and short-circuit
+`and`, `or`, and `not` in conditions. Loops aren't compiled.
 
 Run the tests with `python3 -m unittest discover -s tests -v`.

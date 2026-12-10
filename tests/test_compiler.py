@@ -1,66 +1,75 @@
+import ctypes
 import subprocess
 import sys
 import unittest
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
 CLI = Path(__file__).resolve().parents[1] / "src/main.py"
+I64 = ctypes.c_int64
 
 
 class CompilerTests(unittest.TestCase):
-    def test_add(self):
-        with TemporaryDirectory() as tmp:
-            source = Path(tmp) / "calc.py"
-            source.write_text("def add(a, b):\n    return a + b\n")
-            out = Path(tmp) / "build"
-            cmd = [sys.executable, str(CLI), str(source), "-o", str(out), "--extension"]
-            lib = subprocess.check_output(cmd, text=True).strip()
-            self.assertEqual(list(out.iterdir()), [Path(lib)])
-            spec = spec_from_file_location("calc", lib)
-            calc = module_from_spec(spec)
-            spec.loader.exec_module(calc)
+	def setUp(self):
+		tmp = TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.source = self.root / "calc.py"
 
-            pairs = [(2, 3), (0.5, 1.0), (1.5, 2), (2**63 - 1, 1), (2**80, 1), ("a", "b")]
-            for a, b in pairs:
-                with self.subTest(a=a, b=b):
-                    self.assertEqual(calc.add(a, b), a + b)
-            self.assertEqual(calc.add(b=3, a=2), 5)
-            with self.assertRaises(TypeError):
-                calc.add(1, "a")
+	def translate(self, source):
+		self.source.write_text(source)
+		return subprocess.run(
+			[sys.executable, CLI, self.source, "-o", self.root],
+			capture_output=True, text=True,
+		)
 
-    def test_subtract_and_multiply(self):
-        for name, symbol in (("sub", "-"), ("mul", "*")):
-            with self.subTest(op=name), TemporaryDirectory() as tmp:
-                source = Path(tmp) / f"{name}.py"
-                source.write_text(f"def run(a, b):\n    return a {symbol} b\n")
-                out = Path(tmp) / "build"
-                cmd = [sys.executable, str(CLI), str(source), "-o", str(out), "--extension"]
-                ir = subprocess.check_output([*cmd, "--dump-ir"], text=True)
-                self.assertIn(f"%0 = {name} a, b", ir)
-                self.assertFalse(out.exists())
-                lib = subprocess.check_output([*cmd, "--emit-c"], text=True).strip()
-                self.assertTrue((out / f"{name}.c").is_file())
-                spec = spec_from_file_location(name, lib)
-                mod = module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                for a, b in ((3, 2), (3.0, 2.0), (-2**63, 2), (2**80, 3)):
-                    want = a - b if name == "sub" else a * b
-                    self.assertEqual(mod.run(a, b), want)
+	def test_lowering(self):
+		for i, op in enumerate(("+", "-")):
+			source = f"def adjust(a, b):\n\ta = a {op} 7\n\treturn -(a * b)\n"
+			source += "def gap(x, y):\n\treturn x - y * 2\n"
+			res = self.translate(source)
+			self.assertEqual(res.returncode, 0, res.stderr)
+			c = Path(res.stdout.strip())
+			text = c.read_text()
+			self.assertNotIn("Python.h", text)
+			self.assertNotIn("PyObject", text)
+			if i:
+				self.assertNotEqual(previous, text)
+			previous = text
+			lib = self.root / f"calc{i}.so"
+			subprocess.run(["cc", "-std=c11", "-Werror", "-shared", "-fPIC", c, "-o", lib], check=True)
+			native = ctypes.CDLL(str(lib))
+			py = {}
+			exec(source, py)
+			for name in ("adjust", "gap"):
+				fn = getattr(native, "untype_v_" + name)
+				fn.argtypes = [I64, I64, ctypes.POINTER(I64)]
+				fn.restype = ctypes.c_bool
+				out = I64()
+				for a, b in [(3, 2), (-12, 9), (0, -2), (23, 0)]:
+					self.assertTrue(fn(a, b, ctypes.byref(out)))
+					self.assertEqual(out.value, py[name](a, b))
+			fn = native.untype_v_gap
+			out.value = 42
+			self.assertFalse(fn(0, 1 << 62, ctypes.byref(out)))
+			self.assertEqual(out.value, 42)
 
-    def test_executable(self):
-        with TemporaryDirectory() as tmp:
-            source = Path(tmp) / "demo.py"
-            script = "import sys\n\ndef add(a, b):\n    return a + b\n"
-            script += "if __name__ == '__main__':\n    print(add(2, 3), add.__module__, sys.argv[1])\n"
-            source.write_text(script)
-            cmd = [sys.executable, str(CLI), source.name]
-            name = subprocess.check_output(cmd, cwd=tmp, text=True).strip()
-            exe = Path(tmp) / name
-            self.assertEqual(list(exe.parent.iterdir()), [exe])
-            with exe.open("rb") as f:
-                self.assertEqual(f.read(4), b"\x7fELF")
-            source.unlink()
-            output = subprocess.check_output([exe, "hello"], text=True)
-            self.assertEqual(output, "5 _untype_native hello\n")
+	def test_unsupported(self):
+		res = self.translate("def run(x):\n\tx = 'changed'\n\treturn x\n")
+		self.assertEqual(res.returncode, 1)
+		self.assertIn("calc.py:2:6: run: Constant", res.stderr)
+		self.assertFalse((self.root / "calc.c").exists())
+
+	def test_mixed_module(self):
+		res = self.translate("def other(x):\n\treturn len(x)\ndef answer():\n\treturn -42\n")
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("other: Call", res.stderr)
+		c = Path(res.stdout.strip()).read_text()
+		self.assertIn("untype_v_answer", c)
+		self.assertNotIn("untype_v_other", c)
+
+	def test_branch_needs_assignment(self):
+		res = self.translate("def f(flag):\n\tif flag:\n\t\tx = 5\n\treturn x\n")
+		self.assertEqual(res.returncode, 1)
+		self.assertIn("x: not a known integer local", res.stderr)
