@@ -100,20 +100,16 @@ The C executable reports an error if a call chain exceeds 256 frames.
 With `--run`, printing and calls between functions, including recursion,
 still run in Python.
 
-With `--run`, printing and calls between functions still run in Python.
+## Layout
 
-Run the tests with `python3 -m unittest discover -s tests -v`.
-
-### Guarded execution
-
-Run a script with `python3 src/main.py --run calc.py`. Arguments after
-`--` go to the script. The runner builds a temporary shared library using
-`cc`; the original Python code handles everything outside the native subset.
-
-Only exact `int` arguments in the signed 64-bit range enter C. Other types,
-overflow, and tracing or profiling use Python. For now, the runner only
-accepts native results in CPython's small-integer cache (-5 through 256);
-larger results are replayed in Python to preserve object identity.
-
-The runner preserves function signatures, but it changes their bytecode.
-It is not a standalone executable.
+- `src/compiler/api.py` - the two entry points
+- `src/compiler/backend.py` - C includes and runtime helpers
+- `src/compiler/common.py` - errors, names, AST helpers
+- `src/compiler/lowering/base.py` - control flow and plain functions
+- `src/compiler/lowering/integers.py` - integers, arithmetic, comparisons
+- `src/compiler/lowering/values.py` - booleans, strings, printing, typed locals
+- `src/compiler/lowering/loops.py` - `for ... in range(...)`
+- `src/compiler/lowering/calls.py` - calls, recursion, specialisation
+- `src/runner.py` - guarded Python fallback for `--run`
+- `src/main.py` - command line
+- `tests/` - one file per feature
