@@ -6,6 +6,8 @@ from .integers import CMP, INT
 
 
 BOOL, TEXT = "bool", "untype_text"
+FLOAT, TYPE = "double", "uint8_t"
+TYPE_NAMES = {INT: "int", BOOL: "bool", TEXT: "str", None: "NoneType", TYPE: "type", FLOAT: "float"}
 
 # Supported string methods and their C helpers (see compiler/backend.py).
 SEARCH_PARAMS = ("text", "start", "stop")
@@ -128,10 +130,21 @@ class ScalarLowering(Lower):
 					return text(node.value), TEXT
 				except UnicodeEncodeError:
 					raise Unsupported(node, "string does not encode as UTF-8") from None
+			if type(node.value) is float:
+				value = node.value.hex()
+				if value in ("inf", "-inf", "nan"):
+					raise Unsupported(node, "non-finite float literal")
+				return value, FLOAT
+
 			if type(node.value) is bool:
 				return ("true" if node.value else "false"), BOOL
 			if node.value is None:
 				return "false", None
+		if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
+				and isinstance(node.operand, ast.Constant) and type(node.operand.value) is float):
+			value, _ = self.value(node.operand)
+			return f"-({value})", FLOAT
+
 		if isinstance(node, ast.Call):
 			if isinstance(node.func, ast.Name) and node.func.id == "print":
 				self.print_call(node)
@@ -207,8 +220,16 @@ class ScalarLowering(Lower):
 				raise Unsupported(node, "membership needs two strings")
 			contains = f"untype_text_contains({right}, {left})"
 			return contains if operator is ast.In else "!" + contains
+		if a == b == FLOAT:
+			return f"({left}) {op} ({right})"
+		if (a == FLOAT and b in (INT, BOOL)) or (b == FLOAT and a in (INT, BOOL)):
+			raise Unsupported(node, "mixed float and integer comparison is not supported")
+
 		if a in (INT, BOOL) and b in (INT, BOOL):
 			return f"({left}) {op} ({right})"
+		if a == b == TYPE and op in ("==", "!="):
+			return f"({left}) {op} ({right})"
+
 		if a == b == TEXT:
 			if op in ("==", "!="):
 				equal = f"untype_equal({left}, {right})"
@@ -234,13 +255,23 @@ class ScalarLowering(Lower):
 		self.emit(f"if (!untype_write({value})) return false;")
 
 	# String conversion: render supported scalars for print and f-strings.
-	def display(self, value, kind):
+	def display(self, value, kind, node):
+		if kind == TYPE:
+			shown = text("<class 'type'>")
+			for index, name in reversed(list(enumerate(TYPE_NAMES.values(), 1))):
+				label = text("<class '" + name + "'>")
+				shown = f"(({value}) == {index} ? {label} : {shown})"
+			return shown
+
 		if kind == TEXT:
 			return value
 		if kind == BOOL:
 			return f"({value}) ? {text('True')} : {text('False')}"
 		if kind is None:
 			return text("None")
+		if kind == FLOAT:
+			raise Unsupported(node, "float formatting is not supported")
+
 		buffer = self.temp("char", "[UNTYPE_NUMBER_CAP]")
 		out, _ = self.checked_value("untype_text_number", (value, buffer), TEXT)
 		return out
@@ -308,7 +339,7 @@ class ScalarLowering(Lower):
 				if part.format_spec is not None or part.conversion not in (-1, ord("s")):
 					raise Unsupported(part, "f-string format specs and conversions other than !s are not supported")
 				part = part.value
-			parts.append(self.display(*self.value(part)))
+			parts.append(self.display(*self.value(part), part))
 		return self.join_text(parts)
 
 	# Printing: write supported scalar values and string results to stdout.
@@ -319,5 +350,5 @@ class ScalarLowering(Lower):
 		for i, arg in enumerate(args):
 			if i:
 				self.write_text(text(" "))
-			self.write_text(self.display(*arg))
+			self.write_text(self.display(*arg, node))
 		self.write_text(text("\n"))

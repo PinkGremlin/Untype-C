@@ -3,7 +3,7 @@ import ast
 from ..common import Unsupported, c_name
 from .builtins import BuiltinLowering
 from .integers import INT
-from .values import BOOL, TEXT, ScalarLowering
+from .values import BOOL, FLOAT, TEXT, TYPE, ScalarLowering
 
 RESERVED = {"print", "range", "__name__", "__builtins__"}
 
@@ -149,7 +149,7 @@ class Program:
 		serial, variants, count = self.serial, self.variants.copy(), len(self.code)
 		failure = None
 		try:
-			for guess in (UNKNOWN, INT, BOOL, TEXT, None):
+			for guess in (UNKNOWN, INT, BOOL, FLOAT, TEXT, TYPE, None):
 				if guess is not UNKNOWN:
 					self.trials += 1
 					if self.trials > 64:

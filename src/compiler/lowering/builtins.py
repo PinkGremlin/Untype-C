@@ -1,12 +1,12 @@
 from ..common import Unsupported
 from .integers import INT
-from .values import BOOL, TEXT
+from .values import BOOL, TEXT, TYPE, TYPE_NAMES
 
 
 class BuiltinLowering:
 	# Built-in calls share this dispatch and the same shadowing checks.
 	BUILTINS = {"len": "builtin_len", "str": "builtin_str",
-		"bool": "builtin_bool", "int": "builtin_int", "abs": "builtin_abs"}
+		"bool": "builtin_bool", "int": "builtin_int", "abs": "builtin_abs", "type": "builtin_type"}
 
 	def builtin_arg(self, node, name, empty=False):
 		if node.keywords or len(node.args) > 1 or (not empty and not node.args):
@@ -24,7 +24,7 @@ class BuiltinLowering:
 		if arg is None:
 			return self.join_text([])
 		value, kind = arg
-		shown = self.display(value, kind)
+		shown = self.display(value, kind, node)
 		return self.join_text([shown]) if kind == INT else (shown, TEXT)
 
 	def builtin_bool(self, node):
@@ -56,3 +56,10 @@ class BuiltinLowering:
 		self.emit(f"if ({out} == INT64_MIN) return false;")
 		self.emit(f"if ({out} < 0) {out} = -{out};")
 		return out, INT
+
+
+	def builtin_type(self, node):
+		_, kind = self.builtin_arg(node, "type")
+		if kind not in TYPE_NAMES:
+			raise Unsupported(node, "type: unsupported argument")
+		return str(list(TYPE_NAMES).index(kind) + 1), TYPE
