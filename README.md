@@ -20,9 +20,20 @@ cc -std=c11 -c build/calc.c -o build/calc.o
 ```
 
 The output is C source, not a standalone executable. It needs GCC or Clang
-for checked arithmetic, but no Python headers or libraries. C callers pass
-two `int64_t` values and an `int64_t *` to `untype_v_adjust`. A true return
-means the result was written. False means overflow or division by zero.
+and GMP headers, but no Python headers or libraries. Eligible integer
+functions have two C entry points:
+
+- `untype_big_v_adjust(const untype_int *a, const untype_int *b,
+  untype_int *out)` uses arbitrary-precision integers. When including the
+  generated C in the calling translation unit, initialize each value with
+  `untype_int_new()`, populate it with `untype_int_literal()`, and release it
+  with `untype_int_drop()`. Link the generated code with `-lgmp`.
+- `untype_v_adjust(int64_t a, int64_t b, int64_t *out)` is the existing
+  checked 64-bit ABI. It returns false on overflow or division by zero.
+
+Both entry points return true when they write a result. The GMP entry point
+is generated when the function can be specialized for integer arguments and
+an integer return; it is not available for every Python function.
 
 ### Current subset
 
@@ -64,8 +75,16 @@ Standalone built-ins currently include `len` for strings, scalar `str`,
 and one-argument `type` for supported scalars and type values. Type values
 can be printed, passed, returned, and compared for equality; arbitrary class
 objects and the three-argument form of `type` are not supported.
-Integer results remain limited to signed 64-bit values. These built-ins are
-not specialized by `--run`; unsupported code continues in Python there.
+For standalone scripts, Untype uses GMP-backed integers, including
+arithmetic, comparisons, function calls, and `range` loops. These values can
+grow beyond signed 64-bit limits without annotations. GMP development headers
+and the library are required; compile standalone generated C with `-lgmp`
+after the source file. Unsupported standalone constructs are rejected rather
+than retried with limited-width integers. The legacy function-only C ABI
+and guarded `--run` specialization remain `int64_t`-based. Without `--exe`,
+when a whole script cannot be translated, the output can instead contain only
+eligible functions, including GMP entry points where supported. These built-ins
+are not specialized by `--run`; unsupported code continues in Python there.
 
 Finite float literals can be stored, passed, returned, truth-tested and compared
 with other floats in standalone scripts. Float arithmetic, formatting,
