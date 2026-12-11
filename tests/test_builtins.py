@@ -65,8 +65,9 @@ print(abs(-2))
 		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
 		exe = Path(subprocess.check_output(cmd, text=True).strip())
 		res = subprocess.run([exe], capture_output=True)
-		self.assertNotEqual(res.returncode, 0)
-		self.assertEqual(res.stdout, b"")
+		self.assertEqual(res.returncode, 0)
+		self.assertEqual(res.stdout, b"9223372036854775808\n")
+
 
 		self.source.write_text('for ch in "":\n    pass\nprint(ch)\n')
 		res = subprocess.run(cmd, capture_output=True, text=True)

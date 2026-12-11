@@ -167,7 +167,7 @@ print(part)
 		want = subprocess.check_output([sys.executable, self.source])
 		c = Path(translated.stdout.strip())
 		exe = self.root / "native"
-		subprocess.run(["cc", "-std=c11", c, "-o", exe], check=True)
+		subprocess.run(["cc", "-std=c11", c, "-o", exe, "-lgmp"], check=True)
 		self.source.unlink()
 		self.assertEqual(subprocess.check_output([exe]), want)
 

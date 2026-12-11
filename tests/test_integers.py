@@ -24,7 +24,7 @@ class Tests(CompilerTest):
 				self.assertNotEqual(previous, text)
 			previous = text
 			lib = self.root / f"calc{i}.so"
-			subprocess.run(["cc", "-std=c11", "-Werror", "-shared", "-fPIC", c, "-o", lib], check=True)
+			subprocess.run(["cc", "-std=c11", "-Werror", "-shared", "-fPIC", c, "-o", lib, "-lgmp"], check=True)
 			native = ctypes.CDLL(str(lib))
 			py = {}
 			exec(source, py)
