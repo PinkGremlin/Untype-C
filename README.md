@@ -2,7 +2,7 @@
 
 Untype translates a small subset of ordinary, unannotated Python into C.
 It can also run a script with guarded native calls, using the original
-Python body whenever a native assumption doesn't hold.
+Python body whenever untype can't resolve the code.
 
 ### Try it
 
@@ -74,9 +74,32 @@ strings, and `None`. They support ordinary keyword arguments and literal
 defaults. Strings support equality, truth tests, and UTF-8 output; simple
 f-strings work inside `print`.
 
-Omitting `--exe` emits C, including an entry point for supported scripts.
+Omitting `--exe` emits C, including an entry point for supported scripts.unsupported iterators, recursion, or code that changes types dynamically.
 Standalone builds don't fall back to Python. Use `--run` for imports,
-unsupported iterators, recursion, or code that changes types dynamically.
+unsupported iterators, or code that changes types dynamically.
+
+### Recursion
+
+Standalone scripts support direct and mutual recursion. Argument types
+must stay stable across recursive calls and every return path must agree
+on a result type. For example:
+
+```python
+def factorial(n):
+    if n <= 1:
+        return 1
+    return n * factorial(n - 1)
+
+print(factorial(10))
+```
+
+Save this as `factorial.py`. Run `python3 src/main.py --exe factorial.py`,
+then `./build/factorial`. Integer arithmetic is still checked at 64 bits.
+The C executable reports an error if a call chain exceeds 256 frames.
+
+With `--run`, printing and calls between functions, including recursion,
+still run in Python.
+
 With `--run`, printing and calls between functions still run in Python.
 
 Run the tests with `python3 -m unittest discover -s tests -v`.
