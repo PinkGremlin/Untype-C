@@ -71,10 +71,30 @@ Standalone scripts support direct calls between functions, simple module-level
 assignments, and the usual `if __name__ == "__main__":` guard. Parameter types
 are inferred from calls. Functions can pass and return integers, booleans,
 strings, and `None`. They support ordinary keyword arguments and literal
-defaults. Strings support equality, truth tests, and UTF-8 output; simple
-f-strings work inside `print`.
+defaults.
 
-Omitting `--exe` emits C, including an entry point for supported scripts.unsupported iterators, recursion, or code that changes types dynamically.
+### Native strings
+
+Strings can be built with `+`, `+=`, scalar `str()`, and f-strings without
+format specifications (including `!s`). Constructed strings can be assigned,
+returned, and passed to functions. Text buffers are reference-counted; emitted
+C uses the GCC/Clang cleanup attribute to release them at scope exit.
+
+Strings support equality, ordering, truth tests, membership, `len(s)`,
+indexing, and slices without an explicit step. Lengths and positions count
+Unicode code points, not UTF-8 bytes. Embedded NULs are preserved; lone
+surrogates aren't lowered. An out-of-range index reports an `IndexError`
+diagnostic in the executable.
+
+Native methods: `find`, `rfind`, `index`, `rindex`, `count`, `startswith`,
+`endswith`, `removeprefix`, `removesuffix`, `replace`, `strip`, `lstrip`,
+`rstrip`, `isspace`, and `isascii`. Affix matching accepts a string, not a tuple.
+
+This is a subset. Case conversion, stepped slices, collection-returning
+methods such as `split`, encodings, and general formatting aren't yet lowered.
+`--run` still executes string operations in Python.
+
+Omitting `--exe` emits C, including an entry point for supported scripts.
 Standalone builds don't fall back to Python. Use `--run` for imports,
 unsupported iterators, or code that changes types dynamically.
 
