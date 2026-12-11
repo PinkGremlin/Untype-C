@@ -74,6 +74,36 @@ class ScalarLowering(Lower):
 	def loop_target(self, target, value):
 		self.store_value(target, value, INT)
 
+	# String iteration holds a snapshot even if the source local changes.
+	def for_loop(self, node):
+		call = node.iter
+		if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "range":
+			return super().for_range(node)
+		if not isinstance(node.target, ast.Name):
+			raise Unsupported(node.target, "expected one loop variable")
+		value, kind = self.value(call)
+		if kind != TEXT:
+			raise Unsupported(call, "for iteration needs a range or string")
+		seq = self.temp(TEXT)
+		self.emit(f"untype_text_set(&{seq}, {value});")
+		pos = self.temp("size_t")
+		next_pos = self.temp("size_t")
+		self.emit(f"for ({pos} = 0; {pos} < {seq}.len; {pos} = {next_pos}) {{")
+		before = self.locals.copy()
+		loop = {"else": bool(node.orelse), "end": None}
+		self.loops.append(loop)
+		self.depth += 1
+		self.emit(f"{next_pos} = {pos} + 1;")
+		self.emit(f"while ({next_pos} < {seq}.len && !untype_text_start({seq}.data[{next_pos}])) ++{next_pos};")
+		char = f"((untype_text){{{seq}.data + {pos}, {next_pos} - {pos}, {seq}.owner}})"
+		self.store_value(node.target, char, TEXT)
+		self.block(node.body)
+		self.depth -= 1
+		self.loops.pop()
+		self.emit("}")
+		self.locals = before
+		return self.loop_else(node, loop)
+
 	# String += uses the same concatenation path as string +.
 	def augassign(self, stmt):
 		if isinstance(stmt.target, ast.Name):

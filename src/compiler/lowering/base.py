@@ -105,9 +105,12 @@ class Lower(IntegerLowering, RangeLowering):
 			self.augassign(stmt)
 		elif isinstance(stmt, ast.If):
 			return self.branch(stmt)
-		# For loops: range-based translation lives in loops.py.
+		# For loops: dispatch by iterable type.
 		elif isinstance(stmt, ast.For):
-			return self.for_range(stmt)
+			return self.for_loop(stmt)
+		# While loops re-evaluate their condition on each iteration.
+		elif isinstance(stmt, ast.While):
+			return self.while_loop(stmt)
 		# Loop exits: break and continue are handled in loops.py.
 		elif isinstance(stmt, (ast.Break, ast.Continue)):
 			return self.loop_exit(stmt)

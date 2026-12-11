@@ -55,6 +55,9 @@ class RangeLowering:
 		self.emit(f"if ({bounds[2]} == 0) return false;")
 		return bounds
 
+	def for_loop(self, node):
+		return self.for_range(node)
+
 	def for_range(self, node):
 		# Lower `for target in range(...)` to a C for loop.
 		index, stop, step = self.range_bounds(node)
@@ -77,7 +80,27 @@ class RangeLowering:
 		self.locals = before
 		if range_runs(node.iter.args):
 			self.locals.add(node.target.id)
-		# For/else: emit the else body after normal loop completion.
+		return self.loop_else(node, loop)
+
+	# While loops re-evaluate the condition, including its emitted statements.
+	def while_loop(self, node):
+		before = self.locals.copy()
+		loop = {"else": bool(node.orelse), "end": None}
+		self.emit("while (true) {")
+		self.depth += 1
+		test = self.condition(node.test)
+		self.emit(f"if (!({test})) break;")
+		self.loops.append(loop)
+		self.block(node.body)
+		self.loops.pop()
+		self.depth -= 1
+		self.emit("}")
+		self.locals = before
+		return self.loop_else(node, loop)
+
+	# Shared by for/else and while/else; a break skips the else body.
+	def loop_else(self, node, loop):
+		# Loop else runs after normal completion.
 		if loop["end"] is None:
 			return self.block(node.orelse)
 		after_loop = self.locals.copy()
@@ -96,7 +119,7 @@ class RangeLowering:
 		if not self.loops:
 			raise Unsupported(node, "not in a native loop")
 		loop = self.loops[-1]
-		# Continue advances the C for loop as usual.
+		# Continue starts the next iteration of the current loop.
 		if isinstance(node, ast.Continue):
 			self.emit("continue;")
 		# Break skips a loop's else block when one is present.

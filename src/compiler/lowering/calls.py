@@ -1,14 +1,14 @@
 import ast
 
 from ..common import Unsupported, c_name
+from .builtins import BuiltinLowering
 from .integers import INT
 from .values import BOOL, TEXT, ScalarLowering
-
 
 RESERVED = {"print", "range", "__name__", "__builtins__"}
 
 
-class FunctionLowering(ScalarLowering):
+class FunctionLowering(BuiltinLowering, ScalarLowering):
 	def __init__(self, program):
 		super().__init__()
 		self.program = program
@@ -65,19 +65,8 @@ class FunctionLowering(ScalarLowering):
 		if not isinstance(node.func, ast.Name):
 			raise Unsupported(node, "expected a named function")
 		name = node.func.id
-		# Built-in len() and str() for the supported scalar kinds.
-		if name in ("len", "str") and name not in self.shadowed and name not in self.program.module_names:
-			if name == "str" and not node.args and not node.keywords:
-				return self.join_text([])
-			if len(node.args) != 1 or node.keywords:
-				raise Unsupported(node, f"{name} needs one positional argument")
-			value, kind = self.value(node.args[0])
-			if name == "len":
-				if kind != TEXT:
-					raise Unsupported(node, "len needs a string")
-				return f"untype_text_length({value})", INT
-			shown = self.display(value, kind)
-			return self.join_text([shown]) if kind == INT else (shown, TEXT)
+		if name in self.BUILTINS and name not in self.shadowed and name not in self.program.module_names:
+			return getattr(self, self.BUILTINS[name])(node)
 		if name in self.shadowed or name not in self.program.funcs:
 			raise Unsupported(node, f"{name}: not a known script function")
 		fn, params = self.program.funcs[name]

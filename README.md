@@ -45,10 +45,24 @@ inspect the generated C. Untype supports all three forms of `range`,
 including negative steps, nested loops, `break`, `continue`, and `for`/`else`.
 If a range may be empty, its target isn't considered assigned unless it
 was initialized before the loop. C output assumes the built-in `range`;
-`--run` falls back to Python when that name has been rebound. Other
-iterators, comprehensions, generator expressions, and `while` stay in Python.
+`--run` falls back to Python when that name has been rebound. Standalone
+scripts can also iterate over strings by Unicode code point; the iterable is
+evaluated once, even if its original variable changes inside the loop. Other
+iterators, comprehensions, and generator expressions are not yet lowered.
+
+### While loops
+
+Supported `while` conditions are evaluated again on every iteration. Nested
+loops, `break`, `continue`, and `while`/`else` are supported. A variable first
+assigned in the loop body is not considered assigned after the loop, because
+the condition may be false before the first iteration.
 
 ### Standalone scripts
+
+Standalone built-ins currently include `len` for strings, scalar `str`,
+`bool`, `int` for integers and booleans, and `abs` for integers and booleans.
+Integer results remain limited to signed 64-bit values. These built-ins are
+not specialized by `--run`; unsupported code continues in Python there.
 
 Save this as `hello.py`:
 
