@@ -7,6 +7,7 @@ from .integers import CMP, INT
 
 BOOL, TEXT = "bool", "untype_text"
 
+# Supported string methods and their C helpers (see compiler/backend.py).
 SEARCH_PARAMS = ("text", "start", "stop")
 METHODS = {
 	TEXT: {
@@ -29,6 +30,7 @@ METHODS = {
 }
 
 
+# String literals: escape UTF-8 bytes for the generated C source.
 def text(value):
 	raw = value.encode("utf-8")
 	escaped = "".join(chr(b) if 32 <= b < 127 and b not in (34, 63, 92) else f"\\{b:03o}" for b in raw)
@@ -40,6 +42,7 @@ class ScalarLowering(Lower):
 		super().__init__()
 		self.types = {}
 
+	# String locals and temporaries release their references at scope exit.
 	def temp(self, c_type=INT, suffix=""):
 		if c_type == TEXT:
 			suffix = " UNTYPE_OWNED = {0}"
@@ -71,6 +74,7 @@ class ScalarLowering(Lower):
 	def loop_target(self, target, value):
 		self.store_value(target, value, INT)
 
+	# String += uses the same concatenation path as string +.
 	def augassign(self, stmt):
 		if isinstance(stmt.target, ast.Name):
 			kind = self.types.get(stmt.target.id)
@@ -88,6 +92,7 @@ class ScalarLowering(Lower):
 				raise Unsupported(node, f"{node.id}: not a known local")
 			return c_name(node.id), self.types[node.id]
 		if isinstance(node, ast.Constant):
+			# String literals become length-aware C text values.
 			if type(node.value) is str:
 				try:
 					return text(node.value), TEXT
@@ -101,9 +106,11 @@ class ScalarLowering(Lower):
 			if isinstance(node.func, ast.Name) and node.func.id == "print":
 				self.print_call(node)
 				return "false", None
+			# Attribute calls, including string methods, use method dispatch.
 			if isinstance(node.func, ast.Attribute):
 				return self.method_call(node)
 			return self.call(node)
+		# F-strings are lowered as reusable string values.
 		if isinstance(node, ast.JoinedStr):
 			return self.fstring(node)
 		if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -114,6 +121,7 @@ class ScalarLowering(Lower):
 			return self.condition(node), BOOL
 		return super().expr(node), INT
 
+	# Addition: concatenate strings or use checked integer addition.
 	def add(self, node, lhs, rhs):
 		left, a = self.value(lhs)
 		right, b = self.value(rhs)
@@ -129,6 +137,7 @@ class ScalarLowering(Lower):
 			raise Unsupported(node, "expected an integer or boolean")
 		return f"({value})" if kind == BOOL else value
 
+	# String indexing and slices: stepped slices are not supported yet.
 	def subscript(self, node):
 		value, kind = self.value(node.value)
 		if kind != TEXT:
@@ -153,6 +162,7 @@ class ScalarLowering(Lower):
 			raise Unsupported(node, "string slice bounds need integers or None")
 		return value
 
+	# String comparisons: membership, equality, and ordering.
 	def compare(self, node):
 		if len(node.ops) != 1:
 			raise Unsupported(node, "expected a single value comparison")
@@ -178,6 +188,7 @@ class ScalarLowering(Lower):
 			raise Unsupported(node, "ordering needs two strings or numeric values")
 		return "true" if (a == b) == (op == "==") else "false"
 
+	# String truth tests use the byte length; empty text is false.
 	def condition(self, node):
 		if isinstance(node, ast.Compare):
 			return self.compare(node)
@@ -188,9 +199,11 @@ class ScalarLowering(Lower):
 			return f"{value}.len != 0"
 		return f"({value}) != 0"
 
+	# String output: emit a length-aware write through the C runtime.
 	def write_text(self, value):
 		self.emit(f"if (!untype_write({value})) return false;")
 
+	# String conversion: render supported scalars for print and f-strings.
 	def display(self, value, kind):
 		if kind == TEXT:
 			return value
@@ -202,6 +215,7 @@ class ScalarLowering(Lower):
 		out, _ = self.checked_value("untype_text_number", (value, buffer), TEXT)
 		return out
 
+	# Method calls: select a handler from METHODS and lower its arguments.
 	def method_call(self, node):
 		value, kind = self.value(node.func.value)
 		name = node.func.attr
@@ -249,12 +263,14 @@ class ScalarLowering(Lower):
 		self.emit(f"if (!{helper}({params})) return false;")
 		return out, kind
 
+	# String construction: join text parts into an owned runtime value.
 	def join_text(self, parts):
 		if not parts:
 			return text(""), TEXT
 		items = f"(untype_text[]){{{', '.join(parts)}}}"
 		return self.checked_value("untype_text_join", (items, str(len(parts))), TEXT)
 
+	# F-strings: lower each supported field, then join the parts.
 	def fstring(self, node):
 		parts = []
 		for part in node.values:
@@ -265,6 +281,7 @@ class ScalarLowering(Lower):
 			parts.append(self.display(*self.value(part)))
 		return self.join_text(parts)
 
+	# Printing: write supported scalar values and string results to stdout.
 	def print_call(self, node):
 		if node.keywords or "print" in self.shadowed:
 			raise Unsupported(node, "expected the built-in print without keywords")

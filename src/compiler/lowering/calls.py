@@ -31,6 +31,7 @@ class FunctionLowering(ScalarLowering):
 		self.results.add(kind)
 		if len(self.results) > 1:
 			raise Unsupported(node, "return paths have different types")
+		# String returns retain the value before local references are released.
 		if kind == TEXT:
 			self.emit(f"untype_text_set(out, {value});")
 		elif kind is not None:
@@ -46,6 +47,7 @@ class FunctionLowering(ScalarLowering):
 		for param in params:
 			name = c_name(param)
 			kind = self.local_type(param)
+			# String parameters keep their own reference for the function scope.
 			if kind == TEXT:
 				arg = f"arg_{name}"
 				self.emit(f"{TEXT} {name} UNTYPE_OWNED = untype_text_keep({arg});")
@@ -63,6 +65,7 @@ class FunctionLowering(ScalarLowering):
 		if not isinstance(node.func, ast.Name):
 			raise Unsupported(node, "expected a named function")
 		name = node.func.id
+		# Built-in len() and str() for the supported scalar kinds.
 		if name in ("len", "str") and name not in self.shadowed and name not in self.program.module_names:
 			if name == "str" and not node.args and not node.keywords:
 				return self.join_text([])

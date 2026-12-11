@@ -3,6 +3,7 @@ import ast
 from ..common import Unsupported
 
 
+# Used for definite assignment after a literal range, not for generating the loop.
 def range_runs(args):
 	bounds = []
 	for node in args:
@@ -26,6 +27,7 @@ class RangeLowering:
 	def loop_target(self, target, value):
 		self.store(target.id, value)
 
+	# Check and prepare the one-, two-, or three-argument range forms.
 	def range_bounds(self, node):
 		call = node.iter
 		if not isinstance(node.target, ast.Name):
@@ -37,6 +39,7 @@ class RangeLowering:
 		if not 1 <= len(call.args) <= 3 or call.keywords:
 			raise Unsupported(call, "range needs one to three positional arguments")
 
+		# Evaluate the range arguments once, before the loop starts.
 		bounds = []
 		for arg in call.args:
 			value = self.expr(arg)
@@ -53,6 +56,7 @@ class RangeLowering:
 		return bounds
 
 	def for_range(self, node):
+		# Lower `for target in range(...)` to a C for loop.
 		index, stop, step = self.range_bounds(node)
 		more = self.temp("bool")
 		self.emit(f"for ({more} = true; {more} && ({step} > 0 ? {index} < {stop} : {index} > {stop});")
@@ -61,6 +65,7 @@ class RangeLowering:
 		before = self.locals.copy()
 		loop = {"else": bool(node.orelse), "end": None}
 		self.loops.append(loop)
+		# Copy the counter to the Python target, then translate the loop body.
 		self.depth += 1
 		self.loop_target(node.target, index)
 		self.block(node.body)
@@ -68,9 +73,11 @@ class RangeLowering:
 		self.loops.pop()
 		self.emit("}")
 
+		# A possibly empty range may leave its target unassigned.
 		self.locals = before
 		if range_runs(node.iter.args):
 			self.locals.add(node.target.id)
+		# For/else: emit the else body after normal loop completion.
 		if loop["end"] is None:
 			return self.block(node.orelse)
 		after_loop = self.locals.copy()
@@ -84,12 +91,15 @@ class RangeLowering:
 		self.emit(f"{loop['end']}: ;")
 		return False
 
+	# Translate break and continue for the innermost loop.
 	def loop_exit(self, node):
 		if not self.loops:
 			raise Unsupported(node, "not in a native loop")
 		loop = self.loops[-1]
+		# Continue advances the C for loop as usual.
 		if isinstance(node, ast.Continue):
 			self.emit("continue;")
+		# Break skips a loop's else block when one is present.
 		elif loop["else"]:
 			if loop["end"] is None:
 				loop["end"] = f"loop_end_{self.temps}"
