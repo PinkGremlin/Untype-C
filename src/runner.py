@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import CodeType, ModuleType
 
-from frontend import c_name
+from compiler.common import c_name
 
 
 I64 = ctypes.c_int64

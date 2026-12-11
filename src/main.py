@@ -3,8 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from frontend import Unsupported, translate
-from script import compile_script
+from compiler import Unsupported, compile_script, translate
 
 
 def output(source, target):
