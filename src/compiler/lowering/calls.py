@@ -54,6 +54,13 @@ class FunctionLowering(ScalarLowering):
 		if not isinstance(node.func, ast.Name):
 			raise Unsupported(node, "expected a named function")
 		name = node.func.id
+		if name == "len" and name not in self.shadowed and name not in self.program.module_names:
+			if len(node.args) != 1 or node.keywords:
+				raise Unsupported(node, "len needs one positional argument")
+			value, kind = self.value(node.args[0])
+			if kind != TEXT:
+				raise Unsupported(node, "len needs a string")
+			return f"untype_text_length({value})", INT
 		if name in self.shadowed or name not in self.program.funcs:
 			raise Unsupported(node, f"{name}: not a known script function")
 		fn, params = self.program.funcs[name]
@@ -92,7 +99,8 @@ class NeedResult(Exception):
 
 
 class Program:
-	def __init__(self):
+	def __init__(self, module_names):
+		self.module_names = module_names
 		self.funcs = {}
 		self.variants = {}
 		self.active = {}

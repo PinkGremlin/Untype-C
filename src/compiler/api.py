@@ -14,14 +14,18 @@ def compile_script(tree):
 	if all(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in body):
 		return None
 
-	program = Program()
-	entry = FunctionLowering(program)
+	module_names, assigned = set(), set()
 	for node in body:
-		if not isinstance(node, ast.FunctionDef):
+		if isinstance(node, ast.FunctionDef):
+			module_names.add(node.name)
+		else:
 			names = assigned_names(node)
 			if names & RESERVED:
 				raise Unsupported(node, "assignment to a reserved script name")
-			entry.shadowed.update(names)
+			assigned.update(names)
+	program = Program(module_names | assigned)
+	entry = FunctionLowering(program)
+	entry.shadowed = assigned
 	for node in body:
 		if isinstance(node, ast.FunctionDef):
 			program.define(node, entry.shadowed)

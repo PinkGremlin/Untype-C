@@ -34,3 +34,96 @@ hello(name="god")
 		defs = [line for line in c.splitlines() if not line.endswith(";")]
 		self.assertEqual(sum(line.startswith("static bool untype_v_keep_") for line in defs), 3)
 		self.assertNotIn("Python.h", c)
+
+
+	def compile_native(self, source):
+		self.source.write_text(source)
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		return subprocess.run(cmd, capture_output=True, text=True)
+
+	def test_text_views(self):
+		build = self.compile_native(r"""
+def window(value, low, high):
+    return value[low:high]
+
+
+def inspect(value, needle, i, low, high):
+    part = window(value, low, high)
+    print(len(value), len(part), value[i], part)
+    print(needle in part, needle not in value, needle < part, needle <= part,
+          needle > part, needle >= part, needle == part, needle != part)
+    if part and len(part) > 1:
+        print(part[-1], part[:1], part[-2:])
+
+
+def bound(label, value):
+    print(label)
+    return value
+
+
+inspect("A\u00e9\u0301\U0001f600\x00Z", "\U0001f600\x00", -2, -3, None)
+inspect("\u00e9\u6c34x", "\u00e9", True, -9223372036854775808, 9223372036854775807)
+inspect("abc", "", 0, 99, 1)
+inspect("\u00e9", "\u00e9", -1, False, True)
+print(len(""), "" in "", "" not in "", "a" < "a\x00", "\u00ff" < "\u0100")
+print("\u00e9x"[bound("start", 0):bound("stop", 1)])
+if "x" in "" and ""[bound("skipped", 0)]:
+    print("unreachable")
+""")
+		self.assertEqual(build.returncode, 0, build.stderr)
+		exe = Path(build.stdout.strip())
+		want = subprocess.check_output([sys.executable, self.source])
+		self.source.unlink()
+		self.assertEqual(subprocess.check_output([exe]), want)
+		c = exe.with_suffix(".c").read_text()
+		self.assertNotIn("Python.h", c)
+		self.assertNotIn("PyObject", c)
+
+	def test_text_index_error(self):
+		build = self.compile_native("""
+def mark(label, index):
+    print(label)
+    return index
+
+
+print("before")
+print("x"[mark("index", -2)], mark("after", 0))
+""")
+		self.assertEqual(build.returncode, 0, build.stderr)
+		python = subprocess.run([sys.executable, self.source], capture_output=True)
+		native = subprocess.run([build.stdout.strip()], capture_output=True)
+		self.assertEqual(native.returncode, python.returncode)
+		self.assertEqual(native.stdout, python.stdout)
+		self.assertIn(b"IndexError: string index out of range", python.stderr)
+		self.assertIn(b"IndexError: string index out of range", native.stderr)
+
+	def test_len_shadowing(self):
+		build = self.compile_native("""
+def len(value):
+    return 42
+
+
+def size(value):
+    return len(value)
+
+
+print(size("not the built-in"))
+""")
+		self.assertEqual(build.returncode, 0, build.stderr)
+		self.assertEqual(subprocess.check_output([build.stdout.strip()]), b"42\n")
+		for source in (
+			'len = 5\ndef size(value):\n    return len(value)\nprint(size("x"))\n',
+			'def size(len):\n    return len("x")\nprint(size(5))\n',
+		):
+			with self.subTest(source=source):
+				build = self.compile_native(source)
+				self.assertNotEqual(build.returncode, 0)
+				self.assertIn("len: not a known script function", build.stderr)
+
+	def test_stepped_slice_uses_python(self):
+		build = self.compile_native(r'print("A\u00e9\U0001f600"[::-1])' + "\n")
+		self.assertNotEqual(build.returncode, 0)
+		self.assertIn("explicit string slice steps are not supported", build.stderr)
+		want = subprocess.check_output([sys.executable, self.source])
+		got = subprocess.check_output([sys.executable, CLI, "--run", self.source])
+		self.assertEqual(got, want)
