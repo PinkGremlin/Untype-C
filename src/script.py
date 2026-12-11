@@ -21,6 +21,7 @@ class ScriptLower(Lower):
 		self.types = {}
 		self.shadowed = set()
 		self.results = set()
+		self.call_depth = "0"
 
 	def value(self, node):
 		if isinstance(node, ast.Name):
@@ -119,6 +120,8 @@ class ScriptLower(Lower):
 		return "\n".join([head, "{", *decls, *self.lines, "}"])
 
 	def function(self, fn, label, params, kinds):
+		self.call_depth = "untype_depth + 1"
+		self.emit("if (!untype_check_depth(untype_depth)) return false;")
 		self.types.update(zip(params, kinds))
 		self.params = set(params)
 		self.locals = set(params)
@@ -127,11 +130,12 @@ class ScriptLower(Lower):
 		if not self.block(body):
 			self.finish(fn, "false", None)
 		kind = next(iter(self.results))
-		sig = [f"{self.types[p] or BOOL} {c_name(p)}" for p in params]
+		sig = ["unsigned untype_depth"]
+		sig += [f"{self.types[p] or BOOL} {c_name(p)}" for p in params]
 		if kind is not None:
 			sig.append(f"{kind} *out")
-		head = f"static bool {label}({', '.join(sig) or 'void'})"
-		return self.body(head), kind
+		head = f"static bool {label}({', '.join(sig)})"
+		return head, self.body(head), kind
 
 	def call(self, node):
 		if not isinstance(node.func, ast.Name):
@@ -154,7 +158,7 @@ class ScriptLower(Lower):
 				args[p] = self.value(default)
 		if len(args) != len(params):
 			raise Unsupported(node, f"{name}: missing argument")
-		values = [args[p][0] for p in params]
+		values = [self.call_depth] + [args[p][0] for p in params]
 		kinds = tuple(args[p][1] for p in params)
 		label, kind = self.program.specialize(name, kinds, node)
 		out = "false"
@@ -201,13 +205,23 @@ class ScriptLower(Lower):
 		self.write_text(text("\n"))
 
 
+UNKNOWN = object()
+
+
+class NeedResult(Exception):
+	def __init__(self, name):
+		self.name = name
+
+
 class Program:
 	def __init__(self):
 		self.funcs = {}
 		self.variants = {}
-		self.active = set()
+		self.active = {}
 		self.code = []
+		self.prototypes = []
 		self.serial = 0
+		self.trials = 0
 
 	def define(self, fn, shadowed):
 		if fn.name in RESERVED or fn.name in self.funcs or fn.name in shadowed:
@@ -228,21 +242,55 @@ class Program:
 		if key in self.variants:
 			return self.variants[key]
 		if name in self.active:
-			raise Unsupported(site, f"{name}: recursive calls aren't compiled")
-		if len(self.active) >= 64 or self.serial >= 256:
+			args, label, guess = self.active[name]
+			if args != kinds:
+				raise Unsupported(site, f"{name}: recursive argument types changed")
+			if guess is UNKNOWN:
+				raise NeedResult(name)
+			return label, guess
+		if len(self.active) >= 48 or self.serial >= 256:
 			raise Unsupported(site, "script specialization limit reached")
 
 		fn, params = self.funcs[name]
 		label = f"untype_{c_name(name)}_{self.serial}"
 		self.serial += 1
-		self.active.add(name)
+		serial, variants, count = self.serial, self.variants.copy(), len(self.code)
+		failure = None
 		try:
-			code, kind = ScriptLower(self).function(fn, label, params, kinds)
+			for guess in (UNKNOWN, INT, BOOL, TEXT, None):
+				if guess is not UNKNOWN:
+					self.trials += 1
+					if self.trials > 64:
+						raise Unsupported(site, "recursive type inference limit reached")
+					# Discard callees compiled with the previous return type.
+					self.serial = serial
+					self.variants = variants.copy()
+					del self.code[count:]
+					del self.prototypes[count:]
+				self.active[name] = kinds, label, guess
+				try:
+					head, code, kind = ScriptLower(self).function(fn, label, params, kinds)
+				except NeedResult as exc:
+					if exc.name != name:
+						raise
+					continue
+				except Unsupported as exc:
+					if guess is UNKNOWN:
+						raise
+					failure = failure or exc
+					continue
+				if guess is UNKNOWN or kind == guess:
+					self.prototypes.append(head + ";")
+					self.code.append(code)
+					self.variants[key] = label, kind
+					return label, kind
 		finally:
-			self.active.remove(name)
-		self.code.append(code)
-		self.variants[key] = label, kind
-		return label, kind
+			del self.active[name]
+
+		where = failure.node if failure else site
+		detail = f": {failure}" if failure else ""
+		raise Unsupported(where, f"{name}: could not infer recursive return type{detail}")
+
 
 
 HEADER = """\
@@ -250,6 +298,13 @@ HEADER = """\
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+
+static inline bool untype_check_depth(unsigned depth)
+{
+	if (depth < 256) return true;
+	fputs("untype: recursion depth limit exceeded\\n", stderr);
+	return false;
+}
 
 typedef struct {
 	const char *data;
@@ -289,7 +344,11 @@ def compile_script(tree):
 			entry.statement(node)
 
 	entry.emit("return true;")
-	code = [HEADER, *program.code, entry.body("static bool untype_script(void)")]
+	code = [HEADER]
+	if program.prototypes:
+		code.append("\n".join(program.prototypes))
+	code.extend(program.code)
+	code.append(entry.body("static bool untype_script(void)"))
 	code.append("""
 int main(void)
 {
