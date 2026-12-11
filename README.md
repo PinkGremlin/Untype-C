@@ -60,9 +60,16 @@ the condition may be false before the first iteration.
 ### Standalone scripts
 
 Standalone built-ins currently include `len` for strings, scalar `str`,
-`bool`, `int` for integers and booleans, and `abs` for integers and booleans.
+`bool`, `int` for integers and booleans, `abs` for integers and booleans,
+and one-argument `type` for supported scalars and type values. Type values
+can be printed, passed, returned, and compared for equality; arbitrary class
+objects and the three-argument form of `type` are not supported.
 Integer results remain limited to signed 64-bit values. These built-ins are
 not specialized by `--run`; unsupported code continues in Python there.
+
+Finite float literals can be stored, passed, returned, truth-tested and compared
+with other floats in standalone scripts. Float arithmetic, formatting,
+non-finite literals and mixed float/integer comparisons are not yet lowered.
 
 Save this as `hello.py`:
 
