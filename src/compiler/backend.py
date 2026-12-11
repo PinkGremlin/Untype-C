@@ -352,3 +352,117 @@ HEADER = "\n\n".join([
 	DEPTH_SUPPORT,
 	TEXT_SUPPORT,
 ])
+
+
+BIGINT_SUPPORT = """\
+#include <gmp.h>
+
+typedef struct {
+	mpz_t value;
+} untype_int;
+
+static inline untype_int untype_int_new(void)
+{
+	untype_int out;
+	mpz_init(out.value);
+	return out;
+}
+
+static inline void untype_int_drop(untype_int *value)
+{
+	mpz_clear(value->value);
+}
+
+#define UNTYPE_INT_OWNED __attribute__((cleanup(untype_int_drop)))
+
+static inline bool untype_int_to_i64(const untype_int *value, int64_t *out)
+{
+	int sign = mpz_sgn(value->value);
+	if (!sign) {
+		*out = 0;
+		return true;
+	}
+	if (mpz_sizeinbase(value->value, 2) > 64) return false;
+	uint64_t magnitude = 0;
+	size_t count = 0;
+	mpz_export(&magnitude, &count, 1, sizeof magnitude, 0, 0, value->value);
+	if (sign > 0) {
+		if (magnitude > INT64_MAX) return false;
+		*out = (int64_t)magnitude;
+	} else {
+		if (magnitude > (UINT64_C(1) << 63)) return false;
+		*out = magnitude == (UINT64_C(1) << 63) ? INT64_MIN : -(int64_t)magnitude;
+	}
+	return true;
+}
+
+
+static inline int64_t untype_int_clamp_i64(const untype_int *value)
+{
+	int64_t out;
+	if (untype_int_to_i64(value, &out)) return out;
+	return mpz_sgn(value->value) < 0 ? INT64_MIN : INT64_MAX;
+}
+
+
+static inline void untype_int_from_i64(untype_int *out, int64_t value)
+{
+	uint64_t magnitude = value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value;
+	mpz_import(out->value, 1, 1, sizeof magnitude, 0, 0, &magnitude);
+	if (value < 0) mpz_neg(out->value, out->value);
+}
+
+
+static inline bool untype_int_literal(untype_int *out, const char *digits)
+{
+	return mpz_set_str(out->value, digits, 10) == 0;
+}
+
+static inline void untype_int_set(untype_int *out, const untype_int *value)
+{
+	mpz_set(out->value, value->value);
+}
+
+static inline void untype_int_add(untype_int *out, const untype_int *a, const untype_int *b)
+{
+	mpz_add(out->value, a->value, b->value);
+}
+
+static inline void untype_int_sub(untype_int *out, const untype_int *a, const untype_int *b)
+{
+	mpz_sub(out->value, a->value, b->value);
+}
+
+static inline void untype_int_mul(untype_int *out, const untype_int *a, const untype_int *b)
+{
+	mpz_mul(out->value, a->value, b->value);
+}
+
+static inline bool untype_int_div(untype_int *out, const untype_int *a, const untype_int *b)
+{
+	if (!mpz_sgn(b->value)) return false;
+	mpz_fdiv_q(out->value, a->value, b->value);
+	return true;
+}
+
+static inline bool untype_int_mod(untype_int *out, const untype_int *a, const untype_int *b)
+{
+	if (!mpz_sgn(b->value)) return false;
+	mpz_fdiv_r(out->value, a->value, b->value);
+	return true;
+}
+static inline bool untype_int_text(const untype_int *value, untype_text *out)
+{
+	size_t digits = mpz_sizeinbase(value->value, 10);
+	if (digits > SIZE_MAX - 2) return false;
+	untype_text_buffer *buffer = untype_text_new(digits + 2);
+	if (!buffer) return false;
+	mpz_get_str(buffer->data, 10, value->value);
+	untype_text_take(out, buffer, strlen(buffer->data));
+	return true;
+}
+
+
+"""
+
+HEADER = "\n\n".join((HEADER, BIGINT_SUPPORT))

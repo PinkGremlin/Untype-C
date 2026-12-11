@@ -3,7 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from compiler import Unsupported, compile_script, translate
+from compiler import Unsupported, compile_big_functions, compile_script, translate
 
 
 def output(source, target):
@@ -19,7 +19,7 @@ def emit(source, out, code, executable):
 	if not executable:
 		return c
 	target = output(source, out / source.stem)
-	subprocess.run(["cc", "-std=c11", "-O2", c, "-o", target], check=True)
+	subprocess.run(["cc", "-std=c11", "-O2", c, "-o", target, "-lgmp"], check=True)
 	return target
 
 
@@ -59,10 +59,13 @@ def main():
 				return
 			if args.exe:
 				raise ValueError("no standalone script entry")
+			code, big_native = compile_big_functions(tree, code)
+			skipped = [note for note in skipped if not any(f": {name}: " in note for name in big_native)]
+
 		for note in skipped:
 			print(note, file=sys.stderr)
 		if not args.run:
-			if not native:
+			if not native and not big_native:
 				raise ValueError("no functions could be translated")
 			print(emit(args.source, args.o, code, False))
 			return

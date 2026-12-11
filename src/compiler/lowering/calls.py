@@ -3,7 +3,7 @@ import ast
 from ..common import Unsupported, c_name
 from .builtins import BuiltinLowering
 from .integers import INT
-from .values import BOOL, FLOAT, TEXT, TYPE, ScalarLowering
+from .values import BIG, BOOL, FLOAT, TEXT, TYPE, ScalarLowering
 
 RESERVED = {"print", "range", "__name__", "__builtins__"}
 
@@ -12,6 +12,8 @@ class FunctionLowering(BuiltinLowering, ScalarLowering):
 	def __init__(self, program):
 		super().__init__()
 		self.program = program
+		self.bigints = program.bigints
+
 		self.results = set()
 		self.call_depth = "0"
 
@@ -34,6 +36,9 @@ class FunctionLowering(BuiltinLowering, ScalarLowering):
 		# String returns retain the value before local references are released.
 		if kind == TEXT:
 			self.emit(f"untype_text_set(out, {value});")
+		elif kind == BIG:
+			self.emit(f"untype_int_set(out, &{value});")
+
 		elif kind is not None:
 			self.emit(f"*out = {value};")
 		self.emit("return true;")
@@ -52,6 +57,12 @@ class FunctionLowering(BuiltinLowering, ScalarLowering):
 				arg = f"arg_{name}"
 				self.emit(f"{TEXT} {name} UNTYPE_OWNED = untype_text_keep({arg});")
 				name = arg
+			elif kind == BIG:
+				arg = f"arg_{name}"
+				self.emit(f"{BIG} {name} UNTYPE_INT_OWNED = untype_int_new();")
+				self.emit(f"untype_int_set(&{name}, &{arg});")
+				name = arg
+
 			sig.append(f"{kind} {name}")
 		if not self.block(body):
 			self.finish(fn, "false", None)
@@ -105,7 +116,11 @@ class NeedResult(Exception):
 
 
 class Program:
-	def __init__(self, module_names):
+	def __init__(self, module_names, bigints=False, prefix="untype_"):
+		self.prefix = prefix
+
+		self.bigints = bigints
+
 		self.module_names = module_names
 		self.funcs = {}
 		self.variants = {}
@@ -144,12 +159,12 @@ class Program:
 			raise Unsupported(site, "script specialization limit reached")
 
 		fn, params = self.funcs[name]
-		label = f"untype_{c_name(name)}_{self.serial}"
+		label = f"{self.prefix}{c_name(name)}_{self.serial}"
 		self.serial += 1
 		serial, variants, count = self.serial, self.variants.copy(), len(self.code)
 		failure = None
 		try:
-			for guess in (UNKNOWN, INT, BOOL, FLOAT, TEXT, TYPE, None):
+			for guess in (UNKNOWN, INT, BIG, BOOL, FLOAT, TEXT, TYPE, None):
 				if guess is not UNKNOWN:
 					self.trials += 1
 					if self.trials > 64:
