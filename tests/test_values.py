@@ -127,3 +127,46 @@ print(size("not the built-in"))
 		want = subprocess.check_output([sys.executable, self.source])
 		got = subprocess.check_output([sys.executable, CLI, "--run", self.source])
 		self.assertEqual(got, want)
+
+	def test_dynamic_strings(self):
+		source = r"""
+def label(text, n):
+    start = f"{text!s}\x00"
+    alias = start
+    text = f"{text} {n} {True} {None}"
+    start += text
+    start = start[1:]
+    print(alias, start)
+    return start[-6:]
+
+
+def repeat(text, n):
+    if n == 0:
+        return text[:]
+    return repeat(f"{text}{n}", n - 1)
+
+
+value = label("\u00e9\U0001f600", -9223372036854775808)
+print(value, len(value), f"{{{value}}}", str(), str(False), str(9223372036854775807))
+print(repeat(f"{value[1:]}", 3))
+
+part = ""
+for i in range(4):
+    part = f"part={i}"
+    if i == 0:
+        continue
+    print(part)
+    break
+else:
+    print(f"unexpected {i}")
+print(part)
+
+"""
+		translated = self.translate(source)
+		self.assertEqual(translated.returncode, 0, translated.stderr)
+		want = subprocess.check_output([sys.executable, self.source])
+		c = Path(translated.stdout.strip())
+		exe = self.root / "native"
+		subprocess.run(["cc", "-std=c11", c, "-o", exe], check=True)
+		self.source.unlink()
+		self.assertEqual(subprocess.check_output([exe]), want)

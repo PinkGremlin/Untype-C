@@ -47,7 +47,7 @@ if __name__ == "__main__":
 		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
 		cases = [
 			("def f(x):\n\treturn f('text')\nf(1)\n", "recursive argument types changed"),
-			("def f(x):\n\treturn x + 1\nprint(f('text'))\n", "expected an integer or boolean"),
+			("def f(x):\n\treturn x + 1\nprint(f('text'))\n", "addition needs two strings or numeric values"),
 			("f(2)\ndef f(x):\n\treturn x\n", "not a known script function"),
 		]
 		for source, note in cases:

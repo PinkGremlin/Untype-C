@@ -11,13 +11,28 @@ BOOL, TEXT = "bool", "untype_text"
 def text(value):
 	raw = value.encode("utf-8")
 	escaped = "".join(chr(b) if 32 <= b < 127 and b not in (34, 63, 92) else f"\\{b:03o}" for b in raw)
-	return f'((untype_text){{"{escaped}", {len(raw)}}})'
+	return f'((untype_text){{"{escaped}", {len(raw)}, NULL}})'
 
 
 class ScalarLowering(Lower):
 	def __init__(self):
 		super().__init__()
 		self.types = {}
+
+	def temp(self, c_type=INT, suffix=""):
+		if c_type == TEXT:
+			suffix = " UNTYPE_OWNED = {0}"
+		return super().temp(c_type, suffix)
+
+	def local_declaration(self, name):
+		if self.types[name] == TEXT:
+			return f"\tuntype_text {c_name(name)} UNTYPE_OWNED = {{0}};"
+		return super().local_declaration(name)
+
+	def assignment(self, name, value):
+		if self.types[name] == TEXT:
+			return f"untype_text_set(&{c_name(name)}, {value});"
+		return super().assignment(name, value)
 
 	def local_type(self, name):
 		return self.types[name] or BOOL
@@ -36,9 +51,15 @@ class ScalarLowering(Lower):
 		self.store_value(target, value, INT)
 
 	def augassign(self, stmt):
-		if not isinstance(stmt.target, ast.Name) or self.types.get(stmt.target.id) != INT:
-			raise Unsupported(stmt, "augmented assignment needs an integer local")
-		super().augassign(stmt)
+		if isinstance(stmt.target, ast.Name):
+			kind = self.types.get(stmt.target.id)
+			if kind == TEXT and isinstance(stmt.op, ast.Add):
+				self.store_value(stmt.target, *self.add(stmt, stmt.target, stmt.value))
+				return
+			if kind == INT:
+				super().augassign(stmt)
+				return
+		raise Unsupported(stmt, "augmented assignment needs an integer local or string +=")
 
 	def value(self, node):
 		if isinstance(node, ast.Name):
@@ -60,11 +81,24 @@ class ScalarLowering(Lower):
 				self.print_call(node)
 				return "false", None
 			return self.call(node)
+		if isinstance(node, ast.JoinedStr):
+			return self.fstring(node)
+		if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+			return self.add(node, node.left, node.right)
 		if isinstance(node, ast.Subscript):
 			return self.subscript(node)
 		if isinstance(node, ast.Compare) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
 			return self.condition(node), BOOL
 		return super().expr(node), INT
+
+	def add(self, node, lhs, rhs):
+		left, a = self.value(lhs)
+		right, b = self.value(rhs)
+		if a == b == TEXT:
+			return self.join_text([left, right])
+		if a in (INT, BOOL) and b in (INT, BOOL):
+			return self.checked("add", left, right), INT
+		raise Unsupported(node, "addition needs two strings or numeric values")
 
 	def expr(self, node):
 		value, kind = self.value(node)
@@ -84,9 +118,7 @@ class ScalarLowering(Lower):
 			stop = self.slice_bound(index.upper, "INT64_MAX")
 			return f"untype_text_slice({value}, {start}, {stop})", TEXT
 		offset = self.expr(index)
-		out = self.temp(TEXT)
-		self.emit(f"if (!untype_text_index({value}, {offset}, &{out})) return false;")
-		return out, TEXT
+		return self.checked_value("untype_text_index", (value, offset), TEXT)
 
 	def slice_bound(self, node, default):
 		if node is None:
@@ -136,35 +168,45 @@ class ScalarLowering(Lower):
 	def write_text(self, value):
 		self.emit(f"if (!untype_write({value})) return false;")
 
-	def print_value(self, value, kind):
+	def display(self, value, kind):
 		if kind == TEXT:
-			self.write_text(value)
-		elif kind == BOOL:
-			self.write_text(f"({value}) ? {text('True')} : {text('False')}")
-		elif kind is None:
-			self.write_text(text("None"))
-		else:
-			self.emit(f'if (printf("%" PRId64, (int64_t)({value})) < 0) return false;')
+			return value
+		if kind == BOOL:
+			return f"({value}) ? {text('True')} : {text('False')}"
+		if kind is None:
+			return text("None")
+		buffer = self.temp("char", "[UNTYPE_NUMBER_CAP]")
+		out, _ = self.checked_value("untype_text_number", (value, buffer), TEXT)
+		return out
 
-	def print_parts(self, node):
-		if not isinstance(node, ast.JoinedStr):
-			return [self.value(node)]
+	def checked_value(self, helper, args, kind):
+		out = self.temp(kind)
+		params = ", ".join([*args, "&" + out])
+		self.emit(f"if (!{helper}({params})) return false;")
+		return out, kind
+
+	def join_text(self, parts):
+		if not parts:
+			return text(""), TEXT
+		items = f"(untype_text[]){{{', '.join(parts)}}}"
+		return self.checked_value("untype_text_join", (items, str(len(parts))), TEXT)
+
+	def fstring(self, node):
 		parts = []
 		for part in node.values:
 			if isinstance(part, ast.FormattedValue):
 				if part.format_spec is not None or part.conversion not in (-1, ord("s")):
-					raise Unsupported(part, "f-string formatting options aren't supported")
+					raise Unsupported(part, "f-string format specs and conversions other than !s are not supported")
 				part = part.value
-			parts.append(self.value(part))
-		return parts
+			parts.append(self.display(*self.value(part)))
+		return self.join_text(parts)
 
 	def print_call(self, node):
 		if node.keywords or "print" in self.shadowed:
 			raise Unsupported(node, "expected the built-in print without keywords")
-		args = [self.print_parts(arg) for arg in node.args]
-		for i, parts in enumerate(args):
+		args = [self.value(arg) for arg in node.args]
+		for i, arg in enumerate(args):
 			if i:
 				self.write_text(text(" "))
-			for part in parts:
-				self.print_value(*part)
+			self.write_text(self.display(*arg))
 		self.write_text(text("\n"))

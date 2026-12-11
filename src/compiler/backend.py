@@ -10,9 +10,82 @@ static inline bool untype_check_depth(unsigned depth)
 
 TEXT_SUPPORT = """\
 typedef struct {
+	size_t refs;
+	char data[];
+} untype_text_buffer;
+
+typedef struct {
 	const char *data;
 	size_t len;
+	untype_text_buffer *owner;
 } untype_text;
+
+static inline untype_text untype_text_keep(untype_text value)
+{
+	if (value.owner) ++value.owner->refs;
+	return value;
+}
+
+static inline void untype_text_drop(untype_text *value)
+{
+	if (value->owner && --value->owner->refs == 0) free(value->owner);
+}
+
+/* GCC and Clang release owned slot references on every exit from scope. */
+#define UNTYPE_OWNED __attribute__((cleanup(untype_text_drop)))
+
+static inline void untype_text_set(untype_text *out, untype_text value)
+{
+	value = untype_text_keep(value);
+	untype_text_drop(out);
+	*out = value;
+}
+
+static inline untype_text_buffer *untype_text_new(size_t len)
+{
+	if (len >= INT64_MAX || len > SIZE_MAX - sizeof(untype_text_buffer)) return NULL;
+	untype_text_buffer *buffer = malloc(sizeof(*buffer) + len);
+	if (buffer) buffer->refs = 1;
+	return buffer;
+}
+
+static inline void untype_text_take(untype_text *out, untype_text_buffer *buffer, size_t len)
+{
+	untype_text_drop(out);
+	*out = (untype_text){buffer->data, len, buffer};
+}
+
+static inline bool untype_text_join(const untype_text *parts, size_t count, untype_text *out)
+{
+	size_t len = 0;
+	for (size_t i = 0; i < count; ++i) {
+		if (parts[i].len > SIZE_MAX - len) return false;
+		len += parts[i].len;
+	}
+	if (!len) {
+		untype_text_set(out, (untype_text){"", 0, NULL});
+		return true;
+	}
+	untype_text_buffer *buffer = untype_text_new(len);
+	if (!buffer) return false;
+	char *dest = buffer->data;
+	for (size_t i = 0; i < count; ++i) {
+		memcpy(dest, parts[i].data, parts[i].len);
+		dest += parts[i].len;
+	}
+	untype_text_take(out, buffer, len);
+	return true;
+}
+
+enum { UNTYPE_NUMBER_CAP = 21 };
+
+static inline bool untype_text_number(int64_t value, char *buffer, untype_text *out)
+{
+	int size = snprintf(buffer, UNTYPE_NUMBER_CAP, "%" PRId64, value);
+	if (size < 0 || size >= UNTYPE_NUMBER_CAP) return false;
+	untype_text_set(out, (untype_text){buffer, (size_t)size, NULL});
+	return true;
+}
 
 static inline bool untype_write(untype_text value)
 {
@@ -49,7 +122,7 @@ static inline size_t untype_text_offset(untype_text value, int64_t index)
 
 static inline untype_text untype_text_span(untype_text value, int64_t start, int64_t stop)
 {
-	if (stop <= start) return (untype_text){"", 0};
+	if (stop <= start) return (untype_text){"", 0, NULL};
 	size_t first = untype_text_offset(value, start);
 	value.data += first;
 	value.len -= first;
@@ -65,7 +138,7 @@ static inline bool untype_text_index(untype_text value, int64_t index, untype_te
 		fputs("IndexError: string index out of range\\n", stderr);
 		return false;
 	}
-	*out = untype_text_span(value, index, index + 1);
+	untype_text_set(out, untype_text_span(value, index, index + 1));
 	return true;
 }
 
@@ -101,7 +174,7 @@ static inline int untype_text_order(untype_text a, untype_text b)
 """
 
 HEADER = "\n\n".join([
-	"#include <stdbool.h>\n#include <inttypes.h>\n#include <stdio.h>\n#include <string.h>",
+	"#include <stdbool.h>\n#include <inttypes.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>",
 	DEPTH_SUPPORT,
 	TEXT_SUPPORT,
 ])

@@ -31,7 +31,9 @@ class FunctionLowering(ScalarLowering):
 		self.results.add(kind)
 		if len(self.results) > 1:
 			raise Unsupported(node, "return paths have different types")
-		if kind is not None:
+		if kind == TEXT:
+			self.emit(f"untype_text_set(out, {value});")
+		elif kind is not None:
 			self.emit(f"*out = {value};")
 		self.emit("return true;")
 
@@ -40,11 +42,18 @@ class FunctionLowering(ScalarLowering):
 		self.emit("if (!untype_check_depth(untype_depth)) return false;")
 		self.types.update(zip(params, kinds))
 		body = self.function_scope(fn, params)
+		sig = ["unsigned untype_depth"]
+		for param in params:
+			name = c_name(param)
+			kind = self.local_type(param)
+			if kind == TEXT:
+				arg = f"arg_{name}"
+				self.emit(f"{TEXT} {name} UNTYPE_OWNED = untype_text_keep({arg});")
+				name = arg
+			sig.append(f"{kind} {name}")
 		if not self.block(body):
 			self.finish(fn, "false", None)
 		kind = next(iter(self.results))
-		sig = ["unsigned untype_depth"]
-		sig += [f"{self.local_type(p)} {c_name(p)}" for p in params]
 		if kind is not None:
 			sig.append(f"{kind} *out")
 		head = f"static bool {label}({', '.join(sig)})"
@@ -54,13 +63,18 @@ class FunctionLowering(ScalarLowering):
 		if not isinstance(node.func, ast.Name):
 			raise Unsupported(node, "expected a named function")
 		name = node.func.id
-		if name == "len" and name not in self.shadowed and name not in self.program.module_names:
+		if name in ("len", "str") and name not in self.shadowed and name not in self.program.module_names:
+			if name == "str" and not node.args and not node.keywords:
+				return self.join_text([])
 			if len(node.args) != 1 or node.keywords:
-				raise Unsupported(node, "len needs one positional argument")
+				raise Unsupported(node, f"{name} needs one positional argument")
 			value, kind = self.value(node.args[0])
-			if kind != TEXT:
-				raise Unsupported(node, "len needs a string")
-			return f"untype_text_length({value})", INT
+			if name == "len":
+				if kind != TEXT:
+					raise Unsupported(node, "len needs a string")
+				return f"untype_text_length({value})", INT
+			shown = self.display(value, kind)
+			return self.join_text([shown]) if kind == INT else (shown, TEXT)
 		if name in self.shadowed or name not in self.program.funcs:
 			raise Unsupported(node, f"{name}: not a known script function")
 		fn, params = self.program.funcs[name]

@@ -74,7 +74,12 @@ class RangeLowering:
 		if loop["end"] is None:
 			return self.block(node.orelse)
 		after_loop = self.locals.copy()
+		# A break must jump past the entire else scope, not over managed locals.
+		self.emit("{")
+		self.depth += 1
 		self.block(node.orelse)
+		self.depth -= 1
+		self.emit("}")
 		self.locals &= after_loop
 		self.emit(f"{loop['end']}: ;")
 		return False

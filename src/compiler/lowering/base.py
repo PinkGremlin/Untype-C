@@ -19,10 +19,10 @@ class Lower(IntegerLowering, RangeLowering):
 	def emit(self, line):
 		self.lines.append("\t" * self.depth + line)
 
-	def temp(self, c_type="int64_t"):
+	def temp(self, c_type="int64_t", suffix=""):
 		name = f"t{self.temps}"
 		self.temps += 1
-		self.emit(f"{c_type} {name};")
+		self.emit(f"{c_type} {name}{suffix};")
 		return name
 
 	def condition(self, node):
@@ -73,8 +73,11 @@ class Lower(IntegerLowering, RangeLowering):
 	def store(self, name, value):
 		if name not in self.params:
 			self.slots[name] = None
-		self.emit(f"{c_name(name)} = {value};")
+		self.emit(self.assignment(name, value))
 		self.locals.add(name)
+
+	def assignment(self, name, value):
+		return f"{c_name(name)} = {value};"
 
 	def assign(self, target, value):
 		self.store(target.id, self.expr(value))
@@ -130,8 +133,11 @@ class Lower(IntegerLowering, RangeLowering):
 	def local_type(self, name):
 		return INT
 
+	def local_declaration(self, name):
+		return f"\t{self.local_type(name)} {c_name(name)};"
+
 	def body(self, head):
-		decls = [f"\t{self.local_type(name)} {c_name(name)};" for name in self.slots]
+		decls = [self.local_declaration(name) for name in self.slots]
 		return "\n".join([head, "{", *decls, *self.lines, "}"])
 
 	def function(self, fn):
