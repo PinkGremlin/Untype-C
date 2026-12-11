@@ -170,3 +170,37 @@ print(part)
 		subprocess.run(["cc", "-std=c11", c, "-o", exe], check=True)
 		self.source.unlink()
 		self.assertEqual(subprocess.check_output([exe]), want)
+
+	def test_text_methods(self):
+		build = self.compile_native(r"""
+def search(text, needle, lo, hi):
+    print(text.find(needle, lo, hi), text.rfind(needle, lo, hi),
+          text.count(needle, lo, hi), text.startswith(needle, lo, hi),
+          text.endswith(needle, lo, hi))
+
+
+s = f"\u00e9\x00\U0001f600\u00e9"
+search(s, "\u00e9", None, 4)
+search(s, "", 5, None)
+search(s, "", 3, 2)
+search(s, "", -9223372036854775808, 9223372036854775807)
+print(s.index("\u00e9"), s.rindex("\u00e9"), s.index("\U0001f600", -3))
+print(s.removeprefix("\u00e9"), s.removesuffix("\u00e9"), s.removesuffix(""))
+print(s.replace("\u00e9", "\u6c34"), s.replace("", "_", 3), s.replace("", "_"),
+      s.replace(s, ""), s.replace(s, "changed", False))
+print("\u2003\x1c \u00e9\t\u00a0".strip(), "\u00e9\x00xyz".lstrip("\x00\u00e9"),
+      "xyz\U0001f600\U0001f600".rstrip("\U0001f600"), s.strip(""), s.strip(None))
+print("".isascii(), s.isascii(), "\x00".isascii(), "".isspace(), "\u2003\x1c".isspace(), s.isspace())
+""")
+		self.assertEqual(build.returncode, 0, build.stderr)
+		want = subprocess.check_output([sys.executable, self.source])
+		self.assertEqual(subprocess.check_output([build.stdout.strip()]), want)
+
+	def test_text_search_error(self):
+		build = self.compile_native('print("before")\nprint(f"abc".rindex("x"))\n')
+		self.assertEqual(build.returncode, 0, build.stderr)
+		python = subprocess.run([sys.executable, self.source], capture_output=True)
+		native = subprocess.run([build.stdout.strip()], capture_output=True)
+		self.assertEqual(native.returncode, python.returncode)
+		self.assertEqual(native.stdout, python.stdout)
+		self.assertIn(b"ValueError: substring not found", native.stderr)

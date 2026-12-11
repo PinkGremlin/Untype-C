@@ -7,6 +7,27 @@ from .integers import CMP, INT
 
 BOOL, TEXT = "bool", "untype_text"
 
+SEARCH_PARAMS = ("text", "start", "stop")
+METHODS = {
+	TEXT: {
+		"startswith": ("affix", BOOL, SEARCH_PARAMS, "false", False),
+		"endswith": ("affix", BOOL, SEARCH_PARAMS, "true", False),
+		"removeprefix": ("remove_affix", TEXT, ("text",), "false", False),
+		"removesuffix": ("remove_affix", TEXT, ("text",), "true", False),
+		"find": ("find", INT, SEARCH_PARAMS, "false", False),
+		"rfind": ("find", INT, SEARCH_PARAMS, "true", False),
+		"index": ("find_required", INT, SEARCH_PARAMS, "false", True),
+		"rindex": ("find_required", INT, SEARCH_PARAMS, "true", True),
+		"count": ("count", INT, SEARCH_PARAMS, None, False),
+		"replace": ("replace", TEXT, ("text", "text", "count"), None, True),
+		"strip": ("strip", TEXT, ("chars",), "UNTYPE_LEFT | UNTYPE_RIGHT", False),
+		"lstrip": ("strip", TEXT, ("chars",), "UNTYPE_LEFT", False),
+		"rstrip": ("strip", TEXT, ("chars",), "UNTYPE_RIGHT", False),
+		"isspace": ("isspace", BOOL, (), None, False),
+		"isascii": ("isascii", BOOL, (), None, False),
+	},
+}
+
 
 def text(value):
 	raw = value.encode("utf-8")
@@ -80,6 +101,8 @@ class ScalarLowering(Lower):
 			if isinstance(node.func, ast.Name) and node.func.id == "print":
 				self.print_call(node)
 				return "false", None
+			if isinstance(node.func, ast.Attribute):
+				return self.method_call(node)
 			return self.call(node)
 		if isinstance(node, ast.JoinedStr):
 			return self.fstring(node)
@@ -178,6 +201,47 @@ class ScalarLowering(Lower):
 		buffer = self.temp("char", "[UNTYPE_NUMBER_CAP]")
 		out, _ = self.checked_value("untype_text_number", (value, buffer), TEXT)
 		return out
+
+	def method_call(self, node):
+		value, kind = self.value(node.func.value)
+		name = node.func.attr
+		signature = METHODS.get(kind, {}).get(name)
+		if signature is None:
+			raise Unsupported(node, f"{name}: method is not supported for this receiver")
+		helper, result, params, flag, checked = signature
+		supplied = list(node.args)
+		if node.keywords:
+			if (len(node.keywords) != 1 or node.keywords[0].arg != "count"
+					or params[-1:] != ("count",) or len(supplied) != len(params) - 1):
+				raise Unsupported(node, f"{name}: unsupported keyword arguments")
+			supplied.append(node.keywords[0].value)
+		required = params.count("text")
+		if not required <= len(supplied) <= len(params):
+			raise Unsupported(node, f"{name}: expected {required} to {len(params)} arguments")
+		args = [value]
+		for i, param in enumerate(params):
+			arg = supplied[i] if i < len(supplied) else None
+			args.append(self.method_argument(name, param, arg))
+		if flag is not None:
+			args.append(flag)
+		helper = f"{kind}_{helper}"
+		if checked:
+			return self.checked_value(helper, args, result)
+		return f"{helper}({', '.join(args)})", result
+
+	def method_argument(self, name, param, arg):
+		if param == "start":
+			return self.slice_bound(arg, "0")
+		if param == "stop":
+			return self.slice_bound(arg, "INT64_MAX")
+		if param == "count":
+			return "-1" if arg is None else self.expr(arg)
+		value, kind = self.value(arg) if arg is not None else ("", None)
+		if param == "chars" and kind is None:
+			return "((untype_text){0})"
+		if kind != TEXT:
+			raise Unsupported(arg, f"{name}: expected a string argument")
+		return value
 
 	def checked_value(self, helper, args, kind):
 		out = self.temp(kind)

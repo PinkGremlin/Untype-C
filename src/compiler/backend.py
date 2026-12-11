@@ -155,13 +155,187 @@ static inline untype_text untype_text_slice(untype_text value, int64_t start, in
 	return untype_text_span(value, untype_text_bound(start, length), untype_text_bound(stop, length));
 }
 
+static inline size_t untype_text_find_bytes(untype_text value, untype_text needle, bool reverse)
+{
+	if (!needle.len) return reverse ? value.len : 0;
+	if (needle.len > value.len) return SIZE_MAX;
+	size_t last = value.len - needle.len;
+	for (size_t i = 0; i <= last; ++i) {
+		size_t at = reverse ? last - i : i;
+		if (memcmp(value.data + at, needle.data, needle.len) == 0) return at;
+	}
+	return SIZE_MAX;
+}
+
 static inline bool untype_text_contains(untype_text value, untype_text needle)
 {
-	if (!needle.len) return true;
-	if (needle.len > value.len) return false;
-	for (size_t i = 0; i <= value.len - needle.len; ++i)
-		if (memcmp(value.data + i, needle.data, needle.len) == 0) return true;
-	return false;
+	return untype_text_find_bytes(value, needle, false) != SIZE_MAX;
+}
+
+/* Unlike slicing, an original start beyond the end can't match even "". */
+static inline bool untype_text_window(untype_text *value, int64_t *start, int64_t stop)
+{
+	int64_t length = untype_text_length(*value);
+	if (*start > length) return false;
+	*start = untype_text_bound(*start, length);
+	stop = untype_text_bound(stop, length);
+	if (stop < *start) return false;
+	*value = untype_text_span(*value, *start, stop);
+	return true;
+}
+
+static inline bool untype_text_has_affix(untype_text value, untype_text affix, bool suffix)
+{
+	if (affix.len > value.len) return false;
+	size_t at = suffix ? value.len - affix.len : 0;
+	return memcmp(value.data + at, affix.data, affix.len) == 0;
+}
+
+static inline bool untype_text_affix(untype_text value, untype_text affix, int64_t start,
+		int64_t stop, bool suffix)
+{
+	return untype_text_window(&value, &start, stop) && untype_text_has_affix(value, affix, suffix);
+}
+
+static inline untype_text untype_text_remove_affix(untype_text value, untype_text affix, bool suffix)
+{
+	if (untype_text_has_affix(value, affix, suffix)) {
+		if (!suffix) value.data += affix.len;
+		value.len -= affix.len;
+	}
+	return value;
+}
+
+static inline int64_t untype_text_find(untype_text value, untype_text needle, int64_t start,
+		int64_t stop, bool reverse)
+{
+	if (!untype_text_window(&value, &start, stop)) return -1;
+	size_t at = untype_text_find_bytes(value, needle, reverse);
+	if (at == SIZE_MAX) return -1;
+	value.len = at;
+	return start + untype_text_length(value);
+}
+
+static inline bool untype_text_find_required(untype_text value, untype_text needle, int64_t start,
+		int64_t stop, bool reverse, int64_t *out)
+{
+	int64_t at = untype_text_find(value, needle, start, stop, reverse);
+	if (at < 0) {
+		fputs("ValueError: substring not found\\n", stderr);
+		return false;
+	}
+	*out = at;
+	return true;
+}
+
+static inline int64_t untype_text_count(untype_text value, untype_text needle, int64_t start,
+		int64_t stop)
+{
+	if (!untype_text_window(&value, &start, stop)) return 0;
+	if (!needle.len) return untype_text_length(value) + 1;
+	int64_t count = 0;
+	size_t at;
+	while ((at = untype_text_find_bytes(value, needle, false)) != SIZE_MAX) {
+		value.data += at + needle.len;
+		value.len -= at + needle.len;
+		++count;
+	}
+	return count;
+}
+
+static inline bool untype_text_replace(untype_text value, untype_text old, untype_text replacement,
+		int64_t limit, untype_text *out)
+{
+	int64_t matches = limit == 0 ? 0 : untype_text_count(value, old, 0, INT64_MAX);
+	if (limit >= 0 && matches > limit) matches = limit;
+	if (!matches) {
+		untype_text_set(out, value);
+		return true;
+	}
+	size_t n = (size_t)matches;
+	size_t len = value.len - n * old.len;
+	if (replacement.len > (SIZE_MAX - len) / n) return false;
+	len += n * replacement.len;
+	if (!len) {
+		untype_text_set(out, (untype_text){"", 0, NULL});
+		return true;
+	}
+	untype_text_buffer *buffer = untype_text_new(len);
+	if (!buffer) return false;
+	char *dest = buffer->data;
+	for (size_t i = 0; i < n; ++i) {
+		/* An empty needle matches before each code point and at the end. */
+		size_t prefix = old.len ? untype_text_find_bytes(value, old, false)
+			: (i == 0 ? 0 : untype_text_offset(value, 1));
+		memcpy(dest, value.data, prefix);
+		dest += prefix;
+		memcpy(dest, replacement.data, replacement.len);
+		dest += replacement.len;
+		value.data += prefix + old.len;
+		value.len -= prefix + old.len;
+	}
+	memcpy(dest, value.data, value.len);
+	untype_text_take(out, buffer, len);
+	return true;
+}
+
+static inline uint32_t untype_text_codepoint(untype_text point)
+{
+	const unsigned char *bytes = (const unsigned char *)point.data;
+	if (point.len == 1) return bytes[0];
+	uint32_t code = bytes[0] & (0x7f >> point.len);
+	for (size_t i = 1; i < point.len; ++i) code = (code << 6) | (bytes[i] & 0x3f);
+	return code;
+}
+
+static inline bool untype_text_space(untype_text point)
+{
+	uint32_t code = untype_text_codepoint(point);
+	return (code >= 0x09 && code <= 0x0d) || (code >= 0x1c && code <= 0x20)
+		|| code == 0x85 || code == 0xa0 || code == 0x1680
+		|| (code >= 0x2000 && code <= 0x200a) || code == 0x2028 || code == 0x2029
+		|| code == 0x202f || code == 0x205f || code == 0x3000;
+}
+
+static inline bool untype_text_in_set(untype_text chars, untype_text point)
+{
+	return chars.data ? untype_text_contains(chars, point) : untype_text_space(point);
+}
+
+enum { UNTYPE_LEFT = 1, UNTYPE_RIGHT = 2 };
+
+static inline untype_text untype_text_strip(untype_text value, untype_text chars, unsigned side)
+{
+	if (side & UNTYPE_LEFT) {
+		while (value.len) {
+			size_t width = untype_text_offset(value, 1);
+			if (!untype_text_in_set(chars, (untype_text){value.data, width, value.owner})) break;
+			value.data += width;
+			value.len -= width;
+		}
+	}
+	if (side & UNTYPE_RIGHT) {
+		while (value.len) {
+			size_t at = value.len - 1;
+			while (!untype_text_start(value.data[at])) --at;
+			untype_text point = {value.data + at, value.len - at, value.owner};
+			if (!untype_text_in_set(chars, point)) break;
+			value.len = at;
+		}
+	}
+	return value;
+}
+
+static inline bool untype_text_isspace(untype_text value)
+{
+	return value.len && !untype_text_strip(value, (untype_text){0}, UNTYPE_LEFT).len;
+}
+
+static inline bool untype_text_isascii(untype_text value)
+{
+	for (size_t i = 0; i < value.len; ++i)
+		if ((unsigned char)value.data[i] >= 0x80) return false;
+	return true;
 }
 
 static inline int untype_text_order(untype_text a, untype_text b)
