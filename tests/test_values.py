@@ -204,3 +204,31 @@ print("".isascii(), s.isascii(), "\x00".isascii(), "".isspace(), "\u2003\x1c".is
 		self.assertEqual(native.returncode, python.returncode)
 		self.assertEqual(native.stdout, python.stdout)
 		self.assertIn(b"ValueError: substring not found", native.stderr)
+
+
+	def test_float_values(self):
+		self.source.write_text("""\
+def choose(flag):
+    if flag:
+        return -0.0
+    return 1.5
+
+def classify(value):
+    if value:
+        return value > 1.0
+    return value == 0.0
+
+print(type(1.5), type(choose(1)), classify(choose(0)), classify(choose(1)))
+print(bool(-0.0), bool(0.125), 2.0 > -3.0, 1.0 == 1.0)
+""")
+		want = subprocess.check_output([sys.executable, self.source])
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		exe = Path(subprocess.check_output(cmd, text=True).strip())
+		self.assertEqual(subprocess.check_output([exe]), want)
+
+	def test_float_unsupported(self):
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		for source in ('print(1.5)', 'print(str(1.5))', 'print(1.0 == 1)', 'print(type(1e999))'):
+			self.source.write_text(source)
+			res = subprocess.run(cmd, capture_output=True, text=True)
+			self.assertNotEqual(res.returncode, 0, source)

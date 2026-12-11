@@ -71,3 +71,44 @@ print(abs(-2))
 		self.source.write_text('for ch in "":\n    pass\nprint(ch)\n')
 		res = subprocess.run(cmd, capture_output=True, text=True)
 		self.assertNotEqual(res.returncode, 0)
+
+
+	def test_type_values(self):
+		self.source.write_text("""\
+def get(n):
+    if n:
+        return type(1)
+    return type("x")
+
+def show(value):
+    print(value, value == type(1), value != type("x"))
+    print(str(value), bool(value), type(value))
+
+def effect():
+    print("evaluated")
+    return 1
+
+show(get(1))
+show(get(0))
+print(type(True), type(None), type(effect()))
+print(f"{type(3)}", type(3) == "int", type(3) == type(4))
+""")
+		want = subprocess.check_output([sys.executable, self.source])
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		exe = Path(subprocess.check_output(cmd, text=True).strip())
+		self.assertEqual(subprocess.check_output([exe]), want)
+
+	def test_type_shadowing_and_rejection(self):
+		self.source.write_text("""\
+def type(x):
+    return x + 2
+
+print(type(3))
+""")
+		cmd = [sys.executable, CLI, self.source, "--exe", "-o", self.root]
+		exe = Path(subprocess.check_output(cmd, text=True).strip())
+		self.assertEqual(subprocess.check_output([exe]), b"5\n")
+		for source in ('print(type(1, 2, 3))\n', 'print(type(1) < type("a"))\n'):
+			self.source.write_text(source)
+			res = subprocess.run(cmd, capture_output=True, text=True)
+			self.assertNotEqual(res.returncode, 0)
